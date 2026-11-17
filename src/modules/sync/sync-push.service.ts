@@ -53,10 +53,10 @@ export class SyncPushService implements OnModuleInit, OnModuleDestroy {
       headers: { ...init.headers, Authorization: `Bearer ${process.env.SYNC_TOKEN?.trim() ?? ''}` },
       signal: AbortSignal.timeout(timeoutMs),
     });
-    const body = await response.json().catch(() => null) as (T & { message?: unknown }) | null;
+    const body = await response.json().catch(() => null) as (T & { message?: unknown; outOfSync?: unknown }) | null;
     if (!response.ok) {
       const message = Array.isArray(body?.message) ? body.message.join(', ') : typeof body?.message === 'string' ? body.message : `HTTP ${response.status}`;
-      throw new ServerError(message, response.status);
+      throw new ServerError(message, response.status, body?.outOfSync === true);
     }
     return body as T;
   }
@@ -111,14 +111,25 @@ export class SyncPushService implements OnModuleInit, OnModuleDestroy {
   private async run(full: boolean, pingOnly: boolean) {
     if (syncRole() !== 'client') throw new ServiceUnavailableException('Server sync is not configured on this backend.');
     try {
-      const server = await this.request<{ schema: string }>('ping', {}, 5_000);
+      const server = await this.request<{ schema: string }>('ping', {}, 5_000).catch((error: unknown) => {
+        if (error instanceof ServerError && error.status === 404) throw new ServerError(`No sync endpoint at ${this.serverUrl()}. SYNC_SERVER_URL must be the server's API address, ending in /api, and the server needs SYNC_ROLE=server.`, 404);
+        throw error;
+      });
       this.online = true;
       this.lastPingAt = new Date();
       const version = await schemaVersion(this.prisma);
       if (server.schema !== version) throw new ConflictException(`The server database is at migration ${server.schema || 'none'} but this laptop is at ${version || 'none'}. Run the same migrations on the server.`);
       if (pingOnly) { this.lastError = null; return; }
       if (full || !(await this.fullSyncedAt())) await this.pushFull(version);
-      await this.pushChanges(version);
+      try {
+        await this.pushChanges(version);
+      } catch (error) {
+        if (!(error instanceof ServerError && error.outOfSync)) throw error;
+        // Something changed the server's copy; replace it so the waiting changes apply cleanly again.
+        this.logger.warn(`${error.message} Sending a full copy.`);
+        await this.pushFull(version);
+        await this.pushChanges(version);
+      }
       this.lastError = null;
     } catch (error) {
       if (!(error instanceof ServerError) && !(error instanceof ConflictException)) this.online = false;
@@ -162,7 +173,7 @@ export class SyncPushService implements OnModuleInit, OnModuleDestroy {
 
 /** The server answered but refused; it is online, so this is not a connection problem. */
 class ServerError extends Error {
-  constructor(message: string, readonly status: number) {
+  constructor(message: string, readonly status: number, readonly outOfSync = false) {
     super(message);
   }
 }

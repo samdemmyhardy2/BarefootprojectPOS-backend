@@ -18,6 +18,7 @@ import { OrderPageQueryDto } from './dto/order-page-query.dto';
 import { CreateCommissionItemDto } from './dto/create-commission-item.dto';
 import { uploadPath } from '../../common/upload-path';
 import { moneyRound, totalWithVat } from '../../common/vat';
+import { syncRole } from '../sync/sync-tables';
 
 const BANGKOK_OFFSET_MS = 7 * 60 * 60 * 1000;
 
@@ -104,6 +105,9 @@ export class OrdersService implements OnModuleInit {
   constructor(private readonly prisma: PrismaService, private readonly idempotency: IdempotencyService) { }
 
   onModuleInit() {
+    // The hosted server is a copy of the laptop: merging there would delete orders the laptop still has. The laptop's own
+    // merge reaches the server through sync.
+    if (syncRole() === 'server') return;
     void this.foldOpenTableOrders().catch((error: unknown) => this.logger.warn(error instanceof Error ? error.message : 'Could not fold open table orders'));
   }
 

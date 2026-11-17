@@ -1,4 +1,4 @@
-import { BadRequestException, ConflictException, Injectable, Logger } from '@nestjs/common';
+import { BadRequestException, ConflictException, Injectable, InternalServerErrorException, Logger } from '@nestjs/common';
 import { PrismaService } from '../../utils/prisma/prisma.service';
 import { quote, schemaVersion, syncTables, type TableInfo } from './sync-tables';
 
@@ -57,16 +57,30 @@ export class SyncReceiveService {
     await this.checkVersion(version);
     const known = await this.known();
     for (const change of changes) if (!known.has(change.table) || (change.op !== 'U' && change.op !== 'D')) throw new BadRequestException(`Unknown change for table ${change.table}`);
-    await this.prisma.$transaction(async (tx) => {
-      await tx.$executeRawUnsafe(`SET LOCAL sync.disabled = 'on'`);
-      for (const change of changes) {
-        const table = known.get(change.table)!;
-        await tx.$executeRawUnsafe(change.op === 'D' ? deleteSql(table) : upsertSql(table), JSON.stringify(change.row));
-      }
-    }, { timeout: 120_000, maxWait: 30_000 });
+    try {
+      await this.prisma.$transaction(async (tx) => {
+        await tx.$executeRawUnsafe(`SET LOCAL sync.disabled = 'on'`);
+        for (const change of changes) {
+          const table = known.get(change.table)!;
+          await tx.$executeRawUnsafe(change.op === 'D' ? deleteSql(table) : upsertSql(table), JSON.stringify(change.row));
+        }
+      }, { timeout: 120_000, maxWait: 30_000 });
+    } catch (error) {
+      const message = databaseMessage(error);
+      this.logger.error(`Could not apply ${changes.length} changes from the laptop: ${message}`);
+      // A broken foreign key or duplicate key means this copy no longer matches the laptop; the laptop answers with a full copy.
+      if (/violates (foreign key|unique) constraint/.test(message)) throw new ConflictException({ message: `The server copy is out of step with the laptop (${message}).`, outOfSync: true });
+      throw new InternalServerErrorException(message);
+    }
     this.lastReceivedAt = new Date();
     return { ok: true, applied: changes.map((change) => change.id) };
   }
+}
+
+/** The PostgreSQL message behind a Prisma raw-query error, for the laptop's Sync card. */
+function databaseMessage(error: unknown) {
+  const cause = (error as { meta?: { driverAdapterError?: { cause?: { originalMessage?: string } } } })?.meta?.driverAdapterError?.cause;
+  return cause?.originalMessage ?? (error instanceof Error ? error.message.split('\n').filter(Boolean).pop() ?? error.message : 'Unknown database error');
 }
 
 function upsertSql(table: TableInfo) {
