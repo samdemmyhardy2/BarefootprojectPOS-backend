@@ -13,6 +13,7 @@ import { UpdateRoomStatusDto } from './dto/update-room-status.dto';
 import { UpdateRoomStayDto } from './dto/update-room-stay.dto';
 import { RemoveChargeLineDto, SettleRoomStayDto, SignRoomChargeDto } from './dto/settle-room-stay.dto';
 import { presentOrder } from '../orders/orders.service';
+import { currentOccupantStayIds } from './current-occupancy';
 import { exactTotalWithVat, folioPayable, moneyRound, totalWithVat } from '../../common/vat';
 
 export function compareRoomNumbers(left: string, right: string) {
@@ -26,7 +27,7 @@ export class RoomsService {
   async findAll() {
     const now = new Date();
     const rooms = await this.prisma.room.findMany({
-      include: { stays: { where: { cancelledAt: null, checkedOutAt: null, checkedInAt: { lte: now }, OR: [{ expectedCheckoutAt: null }, { expectedCheckoutAt: { gt: now } }] }, orderBy: { checkedInAt: 'desc' }, take: 1, include: { occupants: true, charges: { where: { settledAt: null, kind: { not: RoomChargeKind.ROOM_FEE } }, select: { amount: true } }, _count: { select: { charges: true, orders: true } } } }, _count: { select: { stays: true } } },
+      include: { stays: { where: { id: { in: await currentOccupantStayIds(this.prisma, now) } }, orderBy: { checkedInAt: 'desc' }, take: 1, include: { occupants: true, charges: { where: { settledAt: null, kind: { not: RoomChargeKind.ROOM_FEE } }, select: { amount: true } }, _count: { select: { charges: true, orders: true } } } }, _count: { select: { stays: true } } },
     });
     return rooms.sort((left, right) => compareRoomNumbers(left.roomNumber, right.roomNumber));
   }
@@ -49,13 +50,14 @@ export class RoomsService {
       include: { occupants: true },
       orderBy: { checkedInAt: 'asc' },
     });
+    const occupants = new Set(await currentOccupantStayIds(this.prisma));
     const rows = rooms.sort((left, right) => compareRoomNumbers(left.roomNumber, right.roomNumber)).map((room) => ({
       id: room.id,
       roomNumber: room.roomNumber,
       status: room.status,
-      stays: room.stays.map((stay) => this.calendarStay(stay, toDate)),
+      stays: room.stays.map((stay) => this.calendarStay(stay, toDate, occupants.has(stay.id))),
     }));
-    if (unassigned.length) rows.unshift({ id: 'unassigned', roomNumber: 'Unassigned', status: RoomStatus.AVAILABLE, stays: unassigned.map((stay) => this.calendarStay(stay, toDate)) });
+    if (unassigned.length) rows.unshift({ id: 'unassigned', roomNumber: 'Unassigned', status: RoomStatus.AVAILABLE, stays: unassigned.map((stay) => this.calendarStay(stay, toDate, false)) });
     return { from, to, rooms: rows };
   }
 
@@ -67,14 +69,20 @@ export class RoomsService {
         { checkedOutAt: { gt: fromDate } },
         { checkedOutAt: null, expectedCheckoutAt: { gt: fromDate } },
         { checkedOutAt: null, expectedCheckoutAt: null },
+        { checkedOutAt: null, checkedInAt: { lte: new Date() } },
       ],
     };
   }
 
-  private calendarStay(stay: { id: string; primaryGuestName: string; checkedInAt: Date; checkedOutAt: Date | null; expectedCheckoutAt: Date | null; occupants: { id: string }[]; guestNotes: string | null; adults: number | null; children: number | null; bookingSource: string | null; confirmationNumber: string | null; roomType: string | null }, toDate: Date) {
+  private calendarStay(stay: { id: string; primaryGuestName: string; checkedInAt: Date; checkedOutAt: Date | null; expectedCheckoutAt: Date | null; occupants: { id: string }[]; guestNotes: string | null; adults: number | null; children: number | null; bookingSource: string | null; confirmationNumber: string | null; roomType: string | null }, toDate: Date, stillHere: boolean) {
     const start = stay.checkedInAt;
     const plannedLeave = stay.checkedOutAt ?? stay.expectedCheckoutAt;
-    const leave = plannedLeave ?? toDate;
+    let leave = plannedLeave ?? toDate;
+    if (stillHere && !stay.checkedOutAt && leave.getTime() <= Date.now()) {
+      const shifted = new Date(Date.now() + 7 * 60 * 60 * 1000);
+      const throughToday = new Date(Date.UTC(shifted.getUTCFullYear(), shifted.getUTCMonth(), shifted.getUTCDate() + 1) - 7 * 60 * 60 * 1000);
+      if (throughToday.getTime() > leave.getTime()) leave = throughToday;
+    }
     let end = this.dayKey(leave);
     const startKey = this.dayKey(start);
     if (end <= startKey) end = this.dayKey(new Date(start.getTime() + 24 * 60 * 60 * 1000));
@@ -405,6 +413,16 @@ export class RoomsService {
     return { id, deleted: true, historyDeleted: true };
   }
 
+  /** True when the latest guest who has started in this room has not checked out. Older bookings do not keep the room. */
+  private async roomHasCurrentGuest(db: Pick<PrismaService, 'roomStay'>, roomId: string, now = new Date()) {
+    const latest = await db.roomStay.findFirst({
+      where: { roomId, cancelledAt: null, checkedInAt: { lte: now } },
+      orderBy: { checkedInAt: 'desc' },
+      select: { checkedOutAt: true },
+    });
+    return Boolean(latest && !latest.checkedOutAt);
+  }
+
   async checkIn(roomId: string, dto: CheckInRoomDto) {
     await this.findRoom(roomId);
     const names = [...new Set([dto.primaryGuestName, ...(dto.occupants ?? [])].map((name) => name.trim()).filter(Boolean))];
@@ -418,16 +436,7 @@ export class RoomsService {
       if (!room) throw new NotFoundException('Room not found');
       if (room.status === RoomStatus.MAINTENANCE || room.status === RoomStatus.ARCHIVED) throw new ConflictException('That room is not available');
       const now = new Date();
-      const inHouse = await tx.roomStay.count({
-        where: {
-          roomId,
-          cancelledAt: null,
-          checkedOutAt: null,
-          checkedInAt: { lte: now },
-          OR: [{ expectedCheckoutAt: null }, { expectedCheckoutAt: { gt: now } }],
-        },
-      });
-      if (inHouse) throw new ConflictException('Room is already occupied');
+      if (await this.roomHasCurrentGuest(tx, roomId, now)) throw new ConflictException('Room is already occupied');
       await tx.room.update({ where: { id: roomId }, data: { status: RoomStatus.OCCUPIED } });
       const stay = await tx.roomStay.create({
         data: {
@@ -451,6 +460,33 @@ export class RoomsService {
       if (saved) return saved;
       throw error;
     }
+  }
+
+  async checkInStay(stayId: string) {
+    return this.prisma.$transaction(async (tx) => {
+      const stay = await tx.roomStay.findUnique({ where: { id: stayId } });
+      if (!stay) throw new NotFoundException('Reservation not found');
+      if (stay.cancelledAt) throw new ConflictException('This reservation is cancelled');
+      if (stay.checkedOutAt) throw new ConflictException('This guest has already checked out');
+      if (stay.roomId === null) throw new ConflictException('Assign this reservation to a room before check-in');
+
+      const now = new Date();
+      if (stay.checkedInAt.getTime() <= now.getTime()) throw new ConflictException('This guest is already checked in');
+      if (stay.expectedCheckoutAt && stay.expectedCheckoutAt.getTime() <= now.getTime()) throw new ConflictException('This reservation has already ended');
+
+      const roomLocks = await tx.$queryRaw<Array<{ id: string }>>`SELECT id FROM "Room" WHERE id = ${stay.roomId} FOR UPDATE`;
+      if (!roomLocks.length) throw new NotFoundException('Room not found');
+      const room = await tx.room.findUnique({ where: { id: stay.roomId }, select: { status: true } });
+      if (!room || room.status === RoomStatus.MAINTENANCE || room.status === RoomStatus.ARCHIVED) throw new ConflictException('That room is not available');
+      if (await this.roomHasCurrentGuest(tx, stay.roomId, now)) throw new ConflictException('Room is already occupied');
+      if (await tx.roomStay.count({ where: this.stayClashWhere(now, stay.expectedCheckoutAt, stay.roomId, stayId) })) {
+        throw new ConflictException('That room is occupied or booked during this stay');
+      }
+
+      await tx.room.update({ where: { id: stay.roomId }, data: { status: RoomStatus.OCCUPIED } });
+      const checkedIn = await tx.roomStay.update({ where: { id: stayId }, data: { checkedInAt: now }, include: this.stayDetails() });
+      return this.presentStay(checkedIn);
+    });
   }
 
   async commissionItems() {
@@ -770,7 +806,8 @@ export class RoomsService {
       await tx.roomPayment.create({ data: { stayId, amount: new Prisma.Decimal(amount), method: dto.method, note: dto.note?.trim() || null, receivedById } });
       await tx.roomCharge.updateMany({ where: { id: { in: charges.map((charge) => charge.id) } }, data: { settledAt: now } });
       const orderIds = charges.flatMap((charge) => charge.orderId ? [charge.orderId] : []);
-      if (orderIds.length) await tx.order.updateMany({ where: { id: { in: orderIds }, paymentStatus: OrderPaymentStatus.ROOM_FOLIO }, data: { paymentMethod: dto.method === RoomPaymentMethod.CARD ? 'CARD' : 'CASH', paymentStatus: OrderPaymentStatus.PAID, paidAt: now, paidById: receivedById } });
+      const paidMethod = dto.method === RoomPaymentMethod.CARD ? 'CARD' : dto.method === RoomPaymentMethod.PROMPTPAY ? 'PROMPTPAY' : 'CASH';
+      if (orderIds.length) await tx.order.updateMany({ where: { id: { in: orderIds }, paymentStatus: OrderPaymentStatus.ROOM_FOLIO }, data: { paymentMethod: paidMethod, paymentStatus: OrderPaymentStatus.PAID, paidAt: now, paidById: receivedById } });
       const result = await tx.roomStay.findUniqueOrThrow({ where: { id: stayId }, include: this.stayDetails() });
       const openTotal = result.charges.filter((charge) => !charge.settledAt).reduce((sum, charge) => sum + Number(charge.amount), 0);
       const paidTotal = result.payments.reduce((sum, payment) => sum + Number(payment.amount), 0);
@@ -813,10 +850,7 @@ export class RoomsService {
       }
       const changed = await tx.roomStay.updateMany({ where: { id: stayId, checkedOutAt: null }, data: { checkedOutAt: new Date() } });
       if (!changed.count) throw new ConflictException('This guest has already checked out');
-      if (stay.roomId) {
-        const currentStay = await tx.roomStay.count({ where: { roomId: stay.roomId, checkedOutAt: null, cancelledAt: null } });
-        if (currentStay === 0) await tx.room.update({ where: { id: stay.roomId }, data: { status: RoomStatus.AVAILABLE } });
-      }
+      if (stay.roomId && !(await this.roomHasCurrentGuest(tx, stay.roomId))) await tx.room.update({ where: { id: stay.roomId }, data: { status: RoomStatus.AVAILABLE } });
       const result = await tx.roomStay.findUniqueOrThrow({ where: { id: stayId }, include: this.stayDetails() });
       const grossTotal = result.charges.reduce((sum, charge) => sum + Number(charge.amount), 0);
       const paidTotal = result.payments.reduce((sum, payment) => sum + Number(payment.amount), 0);
@@ -856,4 +890,3 @@ export class RoomsService {
     };
   }
 }
-

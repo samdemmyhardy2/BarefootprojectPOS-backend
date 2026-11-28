@@ -12,9 +12,9 @@ import { SettlePartyDto } from './dto/settle-party.dto';
 import { SaveBillSplitDto } from './dto/save-bill-split.dto';
 import { SettleBillDto } from './dto/settle-bill.dto';
 import { OrdersService } from '../orders/orders.service';
-import { moneyRound } from '../../common/vat';
+import { moneyRound, totalWithVat } from '../../common/vat';
 
-function dishName(line: { menuItem: { name: string } | null; itemSnapshot: Prisma.JsonValue }) {
+function dishName(line: { menuItem?: { name: string } | null; itemSnapshot: Prisma.JsonValue }) {
   const copy = line.itemSnapshot && typeof line.itemSnapshot === 'object' && !Array.isArray(line.itemSnapshot) ? line.itemSnapshot as { name?: string } : {};
   return copy.name || line.menuItem?.name || 'item';
 }
@@ -22,6 +22,11 @@ function dishName(line: { menuItem: { name: string } | null; itemSnapshot: Prism
 type BillLine = { orderId: string; orderItemId: string; unit: number; name: string; detail: string | null; amount: number };
 type BillUnit = BillLine & { key: string };
 const openStatuses = [OrderStatus.PENDING, OrderStatus.PREPARING, OrderStatus.READY, OrderStatus.SERVED];
+
+function itemLineIndex(snapshot: Prisma.JsonValue) {
+  const value = snapshot && typeof snapshot === 'object' && !Array.isArray(snapshot) ? (snapshot as { lineIndex?: unknown }).lineIndex : undefined;
+  return typeof value === 'number' && Number.isFinite(value) ? value : 0;
+}
 
 function lineDetail(item: { modifierSelections: Prisma.JsonValue; specialNotes: string | null }) {
   const selections = Array.isArray(item.modifierSelections) ? item.modifierSelections as { options?: { name?: string }[] }[] : [];
@@ -490,6 +495,110 @@ export class TablesService {
       await tx.table.update({ where: { id }, data: { assignedRoomStays: { set: stayIds.map((stayId) => ({ id: stayId })) } } });
     });
     return { table: await this.shownTable(id), orders: [] };
+  }
+
+  async moveDish(tableId: string, itemId: string, splitId: string) {
+    const ids = await this.prisma.$transaction(async (tx) => {
+      const item = await tx.orderItem.findUnique({
+        where: { id: itemId },
+        include: { order: { include: { items: true, prepTickets: true, roomCharge: true, table: { select: { tableNumber: true } } } } },
+      });
+      if (!item || item.order.tableId !== tableId) throw new NotFoundException('Dish not found on this table');
+      if (item.removedAt) throw new ConflictException('That dish was removed');
+      if (item.order.status === OrderStatus.COMPLETED || item.order.status === OrderStatus.CANCELLED || item.order.paymentStatus === OrderPaymentStatus.PAID) throw new ConflictException('That order is already closed');
+      if (item.order.roomCharge?.settledAt) throw new ConflictException('That bill is already settled');
+      if (item.order.roomCharge?.billId || (Array.isArray(item.order.roomCharge?.lines) && item.order.roomCharge.lines.length)) throw new ConflictException('Settle the split bill before moving a dish');
+      const split = await tx.tableSplit.findFirst({ where: { id: splitId, tableId } });
+      if (!split) throw new NotFoundException('That side of the table was not found');
+      if (item.order.tableSplitId === splitId) return [item.order.id];
+      const tableNumber = item.order.table?.tableNumber ?? '';
+      const snapshot = { tableNumber: `${tableNumber}${split.label}` };
+      const active = item.order.items.filter((entry) => !entry.removedAt);
+      const touched = new Set<string>([item.order.id]);
+      if (active.length === 1) {
+        await tx.order.update({ where: { id: item.order.id }, data: { tableSplitId: splitId, roomStayId: split.roomStayId, tableSnapshot: snapshot } });
+        if (item.order.roomCharge && !item.order.roomCharge.settledAt && split.roomStayId) await tx.roomCharge.update({ where: { id: item.order.roomCharge.id }, data: { stayId: split.roomStayId } });
+        return [...touched];
+      }
+      const destination = await tx.order.findFirst({
+        where: {
+          tableId,
+          tableSplitId: splitId,
+          id: { not: item.order.id },
+          type: item.order.type,
+          paymentStatus: item.order.paymentStatus,
+          paymentMethod: item.order.paymentMethod,
+          status: { notIn: [OrderStatus.COMPLETED, OrderStatus.CANCELLED] },
+          roomCharge: item.order.roomCharge ? { is: { settledAt: null } } : { is: null },
+        },
+        orderBy: { createdAt: 'desc' },
+        select: { id: true },
+      });
+      let targetId = destination?.id ?? null;
+      if (!targetId) {
+        await tx.$executeRaw`SELECT pg_advisory_xact_lock(914201)`;
+        const latest = await tx.order.aggregate({ _max: { number: true } });
+        const created = await tx.order.create({
+          data: {
+            number: (latest._max.number ?? 0) + 1,
+            type: item.order.type,
+            tableId,
+            tableSplitId: splitId,
+            tableSnapshot: snapshot,
+            roomStayId: split.roomStayId,
+            roomGuestsSnapshot: item.order.roomGuestsSnapshot == null ? undefined : item.order.roomGuestsSnapshot as Prisma.InputJsonValue,
+            paymentMethod: item.order.paymentMethod,
+            paymentStatus: item.order.paymentStatus,
+            waiterId: item.order.waiterId,
+            totalAmount: 0,
+            vatPercent: item.order.vatPercent,
+            status: item.order.status,
+            preparingAt: item.order.preparingAt,
+            readyAt: item.order.readyAt,
+            servedAt: item.order.servedAt,
+            servedById: item.order.servedById,
+          },
+        });
+        targetId = created.id;
+      } else {
+        await tx.order.update({ where: { id: targetId }, data: { roomStayId: split.roomStayId, tableSnapshot: snapshot } });
+      }
+      touched.add(targetId);
+      await tx.orderItem.update({ where: { id: item.id }, data: { orderId: targetId } });
+      const index = itemLineIndex(item.itemSnapshot);
+      for (const ticket of item.order.prepTickets) {
+        const lines = Array.isArray(ticket.items) ? ticket.items.flatMap((line) => (line && typeof line === 'object' && !Array.isArray(line) ? [line as Record<string, unknown>] : [])) : [];
+        const mine = lines.filter((line) => Number(line.lineIndex) === index);
+        const rest = lines.filter((line) => Number(line.lineIndex) !== index);
+        if (!mine.length) continue;
+        if (!rest.length) await tx.orderPrepTicket.update({ where: { id: ticket.id }, data: { orderId: targetId } });
+        else {
+          await tx.orderPrepTicket.update({ where: { id: ticket.id }, data: { items: rest as Prisma.InputJsonValue } });
+          await tx.orderPrepTicket.create({ data: { orderId: targetId, station: ticket.station, status: ticket.status, items: mine as Prisma.InputJsonValue, preparingAt: ticket.preparingAt, readyAt: ticket.readyAt } });
+        }
+      }
+      await this.retotalMovedOrder(tx, item.order.id);
+      await this.retotalMovedOrder(tx, targetId);
+      return [...touched];
+    });
+    const orders = await this.orders.publishUpdates(ids);
+    return { table: await this.shownTable(tableId), orders };
+  }
+
+  private async retotalMovedOrder(tx: Prisma.TransactionClient, orderId: string) {
+    const order = await tx.order.findUnique({ where: { id: orderId }, include: { items: true, roomCharge: true } });
+    if (!order) return;
+    const active = order.items.filter((entry) => !entry.removedAt);
+    const food = moneyRound(active.reduce((sum, entry) => sum + Number(entry.subtotal), 0));
+    await tx.order.update({ where: { id: orderId }, data: { totalAmount: food } });
+    if (order.paymentStatus !== OrderPaymentStatus.ROOM_FOLIO || !order.roomStayId) return;
+    const charged = totalWithVat(food, Number(order.vatPercent));
+    const summary = active.map((entry) => `${entry.quantity}× ${dishName(entry)}`).join(', ') || 'order';
+    if (order.roomCharge && !order.roomCharge.settledAt) {
+      await tx.roomCharge.update({ where: { id: order.roomCharge.id }, data: { stayId: order.roomStayId, amount: charged, unitPrice: charged, description: `Restaurant order: ${summary}` } });
+    } else if (!order.roomCharge && food > 0) {
+      await tx.roomCharge.create({ data: { stayId: order.roomStayId, orderId, kind: 'RESTAURANT_ORDER', description: `Restaurant order: ${summary}`, quantity: 1, unitPrice: charged, amount: charged } });
+    }
   }
 
   async remove(id: string) {

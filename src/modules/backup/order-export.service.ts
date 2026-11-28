@@ -5,6 +5,7 @@ import { Prisma } from 'prisma/generated/prisma/client';
 import { PrismaService } from '../../utils/prisma/prisma.service';
 import { moneyRound, totalWithVat } from '../../common/vat';
 import { bangkokClock, bangkokDayKey } from '../rooms/cloudbeds-email';
+import { currentOccupantStayIds } from '../rooms/current-occupancy';
 
 const MONEY = '#,##0.00';
 const PAYMENTS = ['Cash', 'QR', 'Room tab', 'Card'] as const;
@@ -178,11 +179,6 @@ const ORDER_HEADER = ['Date', 'First order', 'Paid at', 'Orders', 'Place', 'Room
 const ROOM_TAB_HEADER = ['Order', 'Item Name', 'Price', 'Room', 'Guest', 'Place', 'Date', 'Signature'];
 const ROOM_SHEET_HEADER = ['Order', 'Item Name', 'Price', 'Place', 'Date', 'Signature'];
 
-function bangkokDayStart(now = new Date()) {
-  const shifted = new Date(now.getTime() + BANGKOK_OFFSET_MS);
-  return new Date(Date.UTC(shifted.getUTCFullYear(), shifted.getUTCMonth(), shifted.getUTCDate()) - BANGKOK_OFFSET_MS);
-}
-
 /** Excel sheet names allow 31 characters and reject \\ / ? * [ ] : */
 function excelSheetName(value: string) {
   const cleaned = value.replace(/[\\/?*[\]:]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 31);
@@ -308,13 +304,7 @@ export class OrderExportService {
   private async inHouseSheets() {
     const now = new Date();
     const stays = await this.prisma.roomStay.findMany({
-      where: {
-        cancelledAt: null,
-        checkedOutAt: null,
-        roomId: { not: null },
-        checkedInAt: { lte: now },
-        OR: [{ expectedCheckoutAt: null }, { expectedCheckoutAt: { gte: bangkokDayStart(now) } }],
-      },
+      where: { id: { in: await currentOccupantStayIds(this.prisma, now) } },
       select: {
         primaryGuestName: true,
         room: { select: { roomNumber: true } },

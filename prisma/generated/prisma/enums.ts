@@ -104,7 +104,8 @@ export type OrderPaymentMethod = (typeof OrderPaymentMethod)[keyof typeof OrderP
 
 export const RoomPaymentMethod = {
   CASH: 'CASH',
-  CARD: 'CARD'
+  CARD: 'CARD',
+  PROMPTPAY: 'PROMPTPAY'
 } as const
 
 export type RoomPaymentMethod = (typeof RoomPaymentMethod)[keyof typeof RoomPaymentMethod]

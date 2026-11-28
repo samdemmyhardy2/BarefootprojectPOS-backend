@@ -15,6 +15,7 @@ import { UpdateTableLayoutDto } from './dto/update-table-layout.dto';
 import { AssignTableRoomDto } from './dto/assign-table-room.dto';
 import { MoveTablePartyDto } from './dto/move-table-party.dto';
 import { SetTableSplitRoomDto } from './dto/set-table-split-room.dto';
+import { MoveDishDto } from './dto/move-dish.dto';
 import { SettlePartyDto } from './dto/settle-party.dto';
 import { SaveBillSplitDto } from './dto/save-bill-split.dto';
 import { SettleBillDto } from './dto/settle-bill.dto';
@@ -52,6 +53,8 @@ export class TablesController {
   addSplit(@Param('id', ParseUUIDPipe) id: string) { return this.tables.addSplit(id); }
   @Patch(':id/splits/:splitId') @JobPermissions('ORDER_CREATE') @ApiOperation({ summary: 'Remember which guest room is sitting on one side of a split table' })
   setSplitRoom(@Param('id', ParseUUIDPipe) id: string, @Param('splitId', ParseUUIDPipe) splitId: string, @Body() dto: SetTableSplitRoomDto) { return this.tables.setSplitRoom(id, splitId, dto.roomStayId ?? null); }
+  @Post(':id/items/:itemId/move') @JobPermissions('ORDER_CREATE') @ApiOperation({ summary: 'Move one ordered dish onto another side of a split table' }) @ApiConflictResponse({ description: 'The dish is removed, paid, or the order is closed.' })
+  moveDish(@Param('id', ParseUUIDPipe) id: string, @Param('itemId', ParseUUIDPipe) itemId: string, @Body() dto: MoveDishDto) { return this.tables.moveDish(id, itemId, dto.tableSplitId); }
   @Delete(':id/splits/:splitId') @JobPermissions('ORDER_CREATE') @ApiOperation({ summary: 'Close an empty side of a split table' }) @ApiConflictResponse({ description: 'That side still has an order.' })
   removeSplit(@Param('id', ParseUUIDPipe) id: string, @Param('splitId', ParseUUIDPipe) splitId: string) { return this.tables.removeSplit(id, splitId); }
   @Get(':id/bills') @JobPermissions('ORDER_CREATE') @ApiOperation({ summary: 'List open dishes and split bills for a table' })

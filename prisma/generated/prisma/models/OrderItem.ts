@@ -48,6 +48,7 @@ export type OrderItemMinAggregateOutputType = {
   addExtras: string | null
   specialNotes: string | null
   subtotal: runtime.Decimal | null
+  orderedAt: Date | null
   removedAt: Date | null
   removalReason: string | null
 }
@@ -62,6 +63,7 @@ export type OrderItemMaxAggregateOutputType = {
   addExtras: string | null
   specialNotes: string | null
   subtotal: runtime.Decimal | null
+  orderedAt: Date | null
   removedAt: Date | null
   removalReason: string | null
 }
@@ -79,6 +81,7 @@ export type OrderItemCountAggregateOutputType = {
   modifierSelections: number
   specialNotes: number
   subtotal: number
+  orderedAt: number
   removedAt: number
   removalReason: number
   _all: number
@@ -107,6 +110,7 @@ export type OrderItemMinAggregateInputType = {
   addExtras?: true
   specialNotes?: true
   subtotal?: true
+  orderedAt?: true
   removedAt?: true
   removalReason?: true
 }
@@ -121,6 +125,7 @@ export type OrderItemMaxAggregateInputType = {
   addExtras?: true
   specialNotes?: true
   subtotal?: true
+  orderedAt?: true
   removedAt?: true
   removalReason?: true
 }
@@ -138,6 +143,7 @@ export type OrderItemCountAggregateInputType = {
   modifierSelections?: true
   specialNotes?: true
   subtotal?: true
+  orderedAt?: true
   removedAt?: true
   removalReason?: true
   _all?: true
@@ -242,6 +248,7 @@ export type OrderItemGroupByOutputType = {
   modifierSelections: runtime.JsonValue
   specialNotes: string | null
   subtotal: runtime.Decimal
+  orderedAt: Date
   removedAt: Date | null
   removalReason: string | null
   _count: OrderItemCountAggregateOutputType | null
@@ -282,6 +289,7 @@ export type OrderItemWhereInput = {
   modifierSelections?: Prisma.JsonFilter<"OrderItem">
   specialNotes?: Prisma.StringNullableFilter<"OrderItem"> | string | null
   subtotal?: Prisma.DecimalFilter<"OrderItem"> | runtime.Decimal | runtime.DecimalJsLike | number | string
+  orderedAt?: Prisma.DateTimeFilter<"OrderItem"> | Date | string
   removedAt?: Prisma.DateTimeNullableFilter<"OrderItem"> | Date | string | null
   removalReason?: Prisma.StringNullableFilter<"OrderItem"> | string | null
   order?: Prisma.XOR<Prisma.OrderScalarRelationFilter, Prisma.OrderWhereInput>
@@ -301,6 +309,7 @@ export type OrderItemOrderByWithRelationInput = {
   modifierSelections?: Prisma.SortOrder
   specialNotes?: Prisma.SortOrderInput | Prisma.SortOrder
   subtotal?: Prisma.SortOrder
+  orderedAt?: Prisma.SortOrder
   removedAt?: Prisma.SortOrderInput | Prisma.SortOrder
   removalReason?: Prisma.SortOrderInput | Prisma.SortOrder
   order?: Prisma.OrderOrderByWithRelationInput
@@ -323,6 +332,7 @@ export type OrderItemWhereUniqueInput = Prisma.AtLeast<{
   modifierSelections?: Prisma.JsonFilter<"OrderItem">
   specialNotes?: Prisma.StringNullableFilter<"OrderItem"> | string | null
   subtotal?: Prisma.DecimalFilter<"OrderItem"> | runtime.Decimal | runtime.DecimalJsLike | number | string
+  orderedAt?: Prisma.DateTimeFilter<"OrderItem"> | Date | string
   removedAt?: Prisma.DateTimeNullableFilter<"OrderItem"> | Date | string | null
   removalReason?: Prisma.StringNullableFilter<"OrderItem"> | string | null
   order?: Prisma.XOR<Prisma.OrderScalarRelationFilter, Prisma.OrderWhereInput>
@@ -342,6 +352,7 @@ export type OrderItemOrderByWithAggregationInput = {
   modifierSelections?: Prisma.SortOrder
   specialNotes?: Prisma.SortOrderInput | Prisma.SortOrder
   subtotal?: Prisma.SortOrder
+  orderedAt?: Prisma.SortOrder
   removedAt?: Prisma.SortOrderInput | Prisma.SortOrder
   removalReason?: Prisma.SortOrderInput | Prisma.SortOrder
   _count?: Prisma.OrderItemCountOrderByAggregateInput
@@ -367,6 +378,7 @@ export type OrderItemScalarWhereWithAggregatesInput = {
   modifierSelections?: Prisma.JsonWithAggregatesFilter<"OrderItem">
   specialNotes?: Prisma.StringNullableWithAggregatesFilter<"OrderItem"> | string | null
   subtotal?: Prisma.DecimalWithAggregatesFilter<"OrderItem"> | runtime.Decimal | runtime.DecimalJsLike | number | string
+  orderedAt?: Prisma.DateTimeWithAggregatesFilter<"OrderItem"> | Date | string
   removedAt?: Prisma.DateTimeNullableWithAggregatesFilter<"OrderItem"> | Date | string | null
   removalReason?: Prisma.StringNullableWithAggregatesFilter<"OrderItem"> | string | null
 }
@@ -382,6 +394,7 @@ export type OrderItemCreateInput = {
   modifierSelections?: Prisma.JsonNullValueInput | runtime.InputJsonValue
   specialNotes?: string | null
   subtotal: runtime.Decimal | runtime.DecimalJsLike | number | string
+  orderedAt?: Date | string
   removedAt?: Date | string | null
   removalReason?: string | null
   order: Prisma.OrderCreateNestedOneWithoutItemsInput
@@ -401,6 +414,7 @@ export type OrderItemUncheckedCreateInput = {
   modifierSelections?: Prisma.JsonNullValueInput | runtime.InputJsonValue
   specialNotes?: string | null
   subtotal: runtime.Decimal | runtime.DecimalJsLike | number | string
+  orderedAt?: Date | string
   removedAt?: Date | string | null
   removalReason?: string | null
 }
@@ -416,6 +430,7 @@ export type OrderItemUpdateInput = {
   modifierSelections?: Prisma.JsonNullValueInput | runtime.InputJsonValue
   specialNotes?: Prisma.NullableStringFieldUpdateOperationsInput | string | null
   subtotal?: Prisma.DecimalFieldUpdateOperationsInput | runtime.Decimal | runtime.DecimalJsLike | number | string
+  orderedAt?: Prisma.DateTimeFieldUpdateOperationsInput | Date | string
   removedAt?: Prisma.NullableDateTimeFieldUpdateOperationsInput | Date | string | null
   removalReason?: Prisma.NullableStringFieldUpdateOperationsInput | string | null
   order?: Prisma.OrderUpdateOneRequiredWithoutItemsNestedInput
@@ -435,6 +450,7 @@ export type OrderItemUncheckedUpdateInput = {
   modifierSelections?: Prisma.JsonNullValueInput | runtime.InputJsonValue
   specialNotes?: Prisma.NullableStringFieldUpdateOperationsInput | string | null
   subtotal?: Prisma.DecimalFieldUpdateOperationsInput | runtime.Decimal | runtime.DecimalJsLike | number | string
+  orderedAt?: Prisma.DateTimeFieldUpdateOperationsInput | Date | string
   removedAt?: Prisma.NullableDateTimeFieldUpdateOperationsInput | Date | string | null
   removalReason?: Prisma.NullableStringFieldUpdateOperationsInput | string | null
 }
@@ -452,6 +468,7 @@ export type OrderItemCreateManyInput = {
   modifierSelections?: Prisma.JsonNullValueInput | runtime.InputJsonValue
   specialNotes?: string | null
   subtotal: runtime.Decimal | runtime.DecimalJsLike | number | string
+  orderedAt?: Date | string
   removedAt?: Date | string | null
   removalReason?: string | null
 }
@@ -467,6 +484,7 @@ export type OrderItemUpdateManyMutationInput = {
   modifierSelections?: Prisma.JsonNullValueInput | runtime.InputJsonValue
   specialNotes?: Prisma.NullableStringFieldUpdateOperationsInput | string | null
   subtotal?: Prisma.DecimalFieldUpdateOperationsInput | runtime.Decimal | runtime.DecimalJsLike | number | string
+  orderedAt?: Prisma.DateTimeFieldUpdateOperationsInput | Date | string
   removedAt?: Prisma.NullableDateTimeFieldUpdateOperationsInput | Date | string | null
   removalReason?: Prisma.NullableStringFieldUpdateOperationsInput | string | null
 }
@@ -484,6 +502,7 @@ export type OrderItemUncheckedUpdateManyInput = {
   modifierSelections?: Prisma.JsonNullValueInput | runtime.InputJsonValue
   specialNotes?: Prisma.NullableStringFieldUpdateOperationsInput | string | null
   subtotal?: Prisma.DecimalFieldUpdateOperationsInput | runtime.Decimal | runtime.DecimalJsLike | number | string
+  orderedAt?: Prisma.DateTimeFieldUpdateOperationsInput | Date | string
   removedAt?: Prisma.NullableDateTimeFieldUpdateOperationsInput | Date | string | null
   removalReason?: Prisma.NullableStringFieldUpdateOperationsInput | string | null
 }
@@ -511,6 +530,7 @@ export type OrderItemCountOrderByAggregateInput = {
   modifierSelections?: Prisma.SortOrder
   specialNotes?: Prisma.SortOrder
   subtotal?: Prisma.SortOrder
+  orderedAt?: Prisma.SortOrder
   removedAt?: Prisma.SortOrder
   removalReason?: Prisma.SortOrder
 }
@@ -531,6 +551,7 @@ export type OrderItemMaxOrderByAggregateInput = {
   addExtras?: Prisma.SortOrder
   specialNotes?: Prisma.SortOrder
   subtotal?: Prisma.SortOrder
+  orderedAt?: Prisma.SortOrder
   removedAt?: Prisma.SortOrder
   removalReason?: Prisma.SortOrder
 }
@@ -545,6 +566,7 @@ export type OrderItemMinOrderByAggregateInput = {
   addExtras?: Prisma.SortOrder
   specialNotes?: Prisma.SortOrder
   subtotal?: Prisma.SortOrder
+  orderedAt?: Prisma.SortOrder
   removedAt?: Prisma.SortOrder
   removalReason?: Prisma.SortOrder
 }
@@ -659,6 +681,7 @@ export type OrderItemCreateWithoutMenuItemInput = {
   modifierSelections?: Prisma.JsonNullValueInput | runtime.InputJsonValue
   specialNotes?: string | null
   subtotal: runtime.Decimal | runtime.DecimalJsLike | number | string
+  orderedAt?: Date | string
   removedAt?: Date | string | null
   removalReason?: string | null
   order: Prisma.OrderCreateNestedOneWithoutItemsInput
@@ -676,6 +699,7 @@ export type OrderItemUncheckedCreateWithoutMenuItemInput = {
   modifierSelections?: Prisma.JsonNullValueInput | runtime.InputJsonValue
   specialNotes?: string | null
   subtotal: runtime.Decimal | runtime.DecimalJsLike | number | string
+  orderedAt?: Date | string
   removedAt?: Date | string | null
   removalReason?: string | null
 }
@@ -722,6 +746,7 @@ export type OrderItemScalarWhereInput = {
   modifierSelections?: Prisma.JsonFilter<"OrderItem">
   specialNotes?: Prisma.StringNullableFilter<"OrderItem"> | string | null
   subtotal?: Prisma.DecimalFilter<"OrderItem"> | runtime.Decimal | runtime.DecimalJsLike | number | string
+  orderedAt?: Prisma.DateTimeFilter<"OrderItem"> | Date | string
   removedAt?: Prisma.DateTimeNullableFilter<"OrderItem"> | Date | string | null
   removalReason?: Prisma.StringNullableFilter<"OrderItem"> | string | null
 }
@@ -737,6 +762,7 @@ export type OrderItemCreateWithoutOrderInput = {
   modifierSelections?: Prisma.JsonNullValueInput | runtime.InputJsonValue
   specialNotes?: string | null
   subtotal: runtime.Decimal | runtime.DecimalJsLike | number | string
+  orderedAt?: Date | string
   removedAt?: Date | string | null
   removalReason?: string | null
   menuItem?: Prisma.MenuItemCreateNestedOneWithoutOrderItemsInput
@@ -754,6 +780,7 @@ export type OrderItemUncheckedCreateWithoutOrderInput = {
   modifierSelections?: Prisma.JsonNullValueInput | runtime.InputJsonValue
   specialNotes?: string | null
   subtotal: runtime.Decimal | runtime.DecimalJsLike | number | string
+  orderedAt?: Date | string
   removedAt?: Date | string | null
   removalReason?: string | null
 }
@@ -796,6 +823,7 @@ export type OrderItemCreateManyMenuItemInput = {
   modifierSelections?: Prisma.JsonNullValueInput | runtime.InputJsonValue
   specialNotes?: string | null
   subtotal: runtime.Decimal | runtime.DecimalJsLike | number | string
+  orderedAt?: Date | string
   removedAt?: Date | string | null
   removalReason?: string | null
 }
@@ -811,6 +839,7 @@ export type OrderItemUpdateWithoutMenuItemInput = {
   modifierSelections?: Prisma.JsonNullValueInput | runtime.InputJsonValue
   specialNotes?: Prisma.NullableStringFieldUpdateOperationsInput | string | null
   subtotal?: Prisma.DecimalFieldUpdateOperationsInput | runtime.Decimal | runtime.DecimalJsLike | number | string
+  orderedAt?: Prisma.DateTimeFieldUpdateOperationsInput | Date | string
   removedAt?: Prisma.NullableDateTimeFieldUpdateOperationsInput | Date | string | null
   removalReason?: Prisma.NullableStringFieldUpdateOperationsInput | string | null
   order?: Prisma.OrderUpdateOneRequiredWithoutItemsNestedInput
@@ -828,6 +857,7 @@ export type OrderItemUncheckedUpdateWithoutMenuItemInput = {
   modifierSelections?: Prisma.JsonNullValueInput | runtime.InputJsonValue
   specialNotes?: Prisma.NullableStringFieldUpdateOperationsInput | string | null
   subtotal?: Prisma.DecimalFieldUpdateOperationsInput | runtime.Decimal | runtime.DecimalJsLike | number | string
+  orderedAt?: Prisma.DateTimeFieldUpdateOperationsInput | Date | string
   removedAt?: Prisma.NullableDateTimeFieldUpdateOperationsInput | Date | string | null
   removalReason?: Prisma.NullableStringFieldUpdateOperationsInput | string | null
 }
@@ -844,6 +874,7 @@ export type OrderItemUncheckedUpdateManyWithoutMenuItemInput = {
   modifierSelections?: Prisma.JsonNullValueInput | runtime.InputJsonValue
   specialNotes?: Prisma.NullableStringFieldUpdateOperationsInput | string | null
   subtotal?: Prisma.DecimalFieldUpdateOperationsInput | runtime.Decimal | runtime.DecimalJsLike | number | string
+  orderedAt?: Prisma.DateTimeFieldUpdateOperationsInput | Date | string
   removedAt?: Prisma.NullableDateTimeFieldUpdateOperationsInput | Date | string | null
   removalReason?: Prisma.NullableStringFieldUpdateOperationsInput | string | null
 }
@@ -860,6 +891,7 @@ export type OrderItemCreateManyOrderInput = {
   modifierSelections?: Prisma.JsonNullValueInput | runtime.InputJsonValue
   specialNotes?: string | null
   subtotal: runtime.Decimal | runtime.DecimalJsLike | number | string
+  orderedAt?: Date | string
   removedAt?: Date | string | null
   removalReason?: string | null
 }
@@ -875,6 +907,7 @@ export type OrderItemUpdateWithoutOrderInput = {
   modifierSelections?: Prisma.JsonNullValueInput | runtime.InputJsonValue
   specialNotes?: Prisma.NullableStringFieldUpdateOperationsInput | string | null
   subtotal?: Prisma.DecimalFieldUpdateOperationsInput | runtime.Decimal | runtime.DecimalJsLike | number | string
+  orderedAt?: Prisma.DateTimeFieldUpdateOperationsInput | Date | string
   removedAt?: Prisma.NullableDateTimeFieldUpdateOperationsInput | Date | string | null
   removalReason?: Prisma.NullableStringFieldUpdateOperationsInput | string | null
   menuItem?: Prisma.MenuItemUpdateOneWithoutOrderItemsNestedInput
@@ -892,6 +925,7 @@ export type OrderItemUncheckedUpdateWithoutOrderInput = {
   modifierSelections?: Prisma.JsonNullValueInput | runtime.InputJsonValue
   specialNotes?: Prisma.NullableStringFieldUpdateOperationsInput | string | null
   subtotal?: Prisma.DecimalFieldUpdateOperationsInput | runtime.Decimal | runtime.DecimalJsLike | number | string
+  orderedAt?: Prisma.DateTimeFieldUpdateOperationsInput | Date | string
   removedAt?: Prisma.NullableDateTimeFieldUpdateOperationsInput | Date | string | null
   removalReason?: Prisma.NullableStringFieldUpdateOperationsInput | string | null
 }
@@ -908,6 +942,7 @@ export type OrderItemUncheckedUpdateManyWithoutOrderInput = {
   modifierSelections?: Prisma.JsonNullValueInput | runtime.InputJsonValue
   specialNotes?: Prisma.NullableStringFieldUpdateOperationsInput | string | null
   subtotal?: Prisma.DecimalFieldUpdateOperationsInput | runtime.Decimal | runtime.DecimalJsLike | number | string
+  orderedAt?: Prisma.DateTimeFieldUpdateOperationsInput | Date | string
   removedAt?: Prisma.NullableDateTimeFieldUpdateOperationsInput | Date | string | null
   removalReason?: Prisma.NullableStringFieldUpdateOperationsInput | string | null
 }
@@ -927,6 +962,7 @@ export type OrderItemSelect<ExtArgs extends runtime.Types.Extensions.InternalArg
   modifierSelections?: boolean
   specialNotes?: boolean
   subtotal?: boolean
+  orderedAt?: boolean
   removedAt?: boolean
   removalReason?: boolean
   order?: boolean | Prisma.OrderDefaultArgs<ExtArgs>
@@ -946,6 +982,7 @@ export type OrderItemSelectCreateManyAndReturn<ExtArgs extends runtime.Types.Ext
   modifierSelections?: boolean
   specialNotes?: boolean
   subtotal?: boolean
+  orderedAt?: boolean
   removedAt?: boolean
   removalReason?: boolean
   order?: boolean | Prisma.OrderDefaultArgs<ExtArgs>
@@ -965,6 +1002,7 @@ export type OrderItemSelectUpdateManyAndReturn<ExtArgs extends runtime.Types.Ext
   modifierSelections?: boolean
   specialNotes?: boolean
   subtotal?: boolean
+  orderedAt?: boolean
   removedAt?: boolean
   removalReason?: boolean
   order?: boolean | Prisma.OrderDefaultArgs<ExtArgs>
@@ -984,11 +1022,12 @@ export type OrderItemSelectScalar = {
   modifierSelections?: boolean
   specialNotes?: boolean
   subtotal?: boolean
+  orderedAt?: boolean
   removedAt?: boolean
   removalReason?: boolean
 }
 
-export type OrderItemOmit<ExtArgs extends runtime.Types.Extensions.InternalArgs = runtime.Types.Extensions.DefaultArgs> = runtime.Types.Extensions.GetOmit<"id" | "orderId" | "menuItemId" | "itemSnapshot" | "quantity" | "unitPrice" | "removeIngredients" | "addExtras" | "selectedAllergens" | "modifierSelections" | "specialNotes" | "subtotal" | "removedAt" | "removalReason", ExtArgs["result"]["orderItem"]>
+export type OrderItemOmit<ExtArgs extends runtime.Types.Extensions.InternalArgs = runtime.Types.Extensions.DefaultArgs> = runtime.Types.Extensions.GetOmit<"id" | "orderId" | "menuItemId" | "itemSnapshot" | "quantity" | "unitPrice" | "removeIngredients" | "addExtras" | "selectedAllergens" | "modifierSelections" | "specialNotes" | "subtotal" | "orderedAt" | "removedAt" | "removalReason", ExtArgs["result"]["orderItem"]>
 export type OrderItemInclude<ExtArgs extends runtime.Types.Extensions.InternalArgs = runtime.Types.Extensions.DefaultArgs> = {
   order?: boolean | Prisma.OrderDefaultArgs<ExtArgs>
   menuItem?: boolean | Prisma.OrderItem$menuItemArgs<ExtArgs>
@@ -1021,6 +1060,7 @@ export type $OrderItemPayload<ExtArgs extends runtime.Types.Extensions.InternalA
     modifierSelections: runtime.JsonValue
     specialNotes: string | null
     subtotal: runtime.Decimal
+    orderedAt: Date
     removedAt: Date | null
     removalReason: string | null
   }, ExtArgs["result"]["orderItem"]>
@@ -1460,6 +1500,7 @@ export interface OrderItemFieldRefs {
   readonly modifierSelections: Prisma.FieldRef<"OrderItem", 'Json'>
   readonly specialNotes: Prisma.FieldRef<"OrderItem", 'String'>
   readonly subtotal: Prisma.FieldRef<"OrderItem", 'Decimal'>
+  readonly orderedAt: Prisma.FieldRef<"OrderItem", 'DateTime'>
   readonly removedAt: Prisma.FieldRef<"OrderItem", 'DateTime'>
   readonly removalReason: Prisma.FieldRef<"OrderItem", 'String'>
 }

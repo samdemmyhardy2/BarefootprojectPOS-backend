@@ -2,7 +2,7 @@ import { pngToRaster } from './escpos';
 import { renderStoreTitle } from './store-title';
 import { printableDots } from './thermal-image';
 
-export type SlipRow = { left: string; right?: string; note?: string };
+export type SlipRow = { left: string; right?: string; note?: string; signatureImage?: string; signatureName?: string };
 
 export type SlipInput = {
   title: string;
@@ -17,6 +17,7 @@ export type SlipInput = {
   signatureName?: string;
   signatureNote?: string;
   signatureImage?: string;
+  signatures?: { label?: string; name?: string; note?: string; image?: string }[];
   logoImage?: string;
   footer: string;
 };
@@ -43,10 +44,19 @@ export function composeSlip(input: SlipInput, paperWidthMm = 80, dpi = 203) {
   if (input.location) parts.push(textLine(input.location, columns));
   parts.push(textLine(input.printedAt, columns), align(0), bold(false), rule(columns));
   for (const line of input.lines) {
-    parts.push(bold(Boolean(line.right) && !line.left.startsWith(' ')));
-    pair(line.left, line.right ?? '', columns).forEach((row) => parts.push(textLine(row, columns)));
-    parts.push(bold(false));
-    if (line.note) wrap(`  ${line.note}`, columns).forEach((row) => parts.push(textLine(row, columns)));
+    if (line.left.trim() || line.right) {
+      parts.push(bold(Boolean(line.right) && !line.left.startsWith(' ')));
+      pair(line.left, line.right ?? '', columns).forEach((row) => parts.push(textLine(row, columns)));
+      parts.push(bold(false));
+      if (line.note) wrap(`  ${line.note}`, columns).forEach((row) => parts.push(textLine(row, columns)));
+    }
+    if (line.signatureImage || line.signatureName) {
+      parts.push(align(1), bold(false));
+      const signature = rasterImage(line.signatureImage, alignDots(Math.round(dots * 0.82)), true);
+      if (signature) parts.push(signature, Buffer.from([0x0a]));
+      if (line.signatureName) parts.push(textLine(line.signatureName, columns));
+      parts.push(align(0));
+    }
   }
   parts.push(rule(columns), bold(false), size(1, 1));
   if (input.vat) pair(input.vat.left, input.vat.right ?? '', columns).forEach((row) => parts.push(textLine(row, columns)));
@@ -54,14 +64,24 @@ export function composeSlip(input: SlipInput, paperWidthMm = 80, dpi = 203) {
   pair('Total', input.total, columns).forEach((row) => parts.push(textLine(row, columns)));
   parts.push(size(1, 1), bold(false));
   for (const row of input.rows) pair(row.left, row.right ?? '', columns).forEach((line) => parts.push(textLine(line, columns)));
-  if (input.signatureLabel || input.signatureImage) {
-    parts.push(rule(columns), align(1), bold(true));
-    if (input.signatureLabel) parts.push(textLine(input.signatureLabel, columns));
-    parts.push(bold(false));
-    const signature = rasterImage(input.signatureImage, alignDots(Math.round(dots * 0.82)), true);
-    if (signature) parts.push(signature, Buffer.from([0x0a]));
-    if (input.signatureName) parts.push(textLine(input.signatureName, columns));
-    if (input.signatureNote) wrap(input.signatureNote, columns).forEach((row) => parts.push(textLine(row, columns)));
+  const signatures = slipSignatures(input);
+  if (signatures.length) {
+    parts.push(rule(columns), align(1));
+    signatures.forEach((sign, index) => {
+      if (index) parts.push(Buffer.from([0x0a]));
+      parts.push(bold(true));
+      if (sign.label) parts.push(textLine(sign.label, columns));
+      parts.push(bold(false));
+      const signature = rasterImage(sign.image, alignDots(Math.round(dots * 0.82)), true);
+      if (signature) parts.push(signature, Buffer.from([0x0a]));
+      if (sign.name) parts.push(textLine(sign.name, columns));
+      if (sign.note) wrap(sign.note, columns).forEach((row) => parts.push(textLine(row, columns)));
+    });
+    if (input.signatureNote && !signatures.some((sign) => sign.note)) wrap(input.signatureNote, columns).forEach((row) => parts.push(textLine(row, columns)));
+  } else if (input.signatureNote) {
+    parts.push(align(1));
+    wrap(input.signatureNote, columns).forEach((row) => parts.push(textLine(row, columns)));
+    parts.push(align(0));
   }
   parts.push(align(1), bold(true), textLine(input.footer, columns), Buffer.from([0x1b, 0x64, 0x04, 0x1d, 0x56, 0x42, 0x00]));
   return { columns, escpos: Buffer.concat(parts), html: slipHtml(input) };
@@ -165,10 +185,21 @@ function clean(value: string) {
   return value.replace(/[\u0000-\u001f\u007f]/g, ' ');
 }
 
+function slipSignatures(input: SlipInput) {
+  if (input.signatures?.length) return input.signatures;
+  if (input.signatureLabel || input.signatureImage) return [{ label: input.signatureLabel, name: input.signatureName, note: input.signatureNote, image: input.signatureImage }];
+  return [];
+}
+
 function slipHtml(input: SlipInput) {
-  const row = (line: SlipRow) => `<div class="row"><span>${escapeHtml(line.left)}</span>${line.right ? `<span>${escapeHtml(line.right)}</span>` : ''}</div>${line.note ? `<p class="note">${escapeHtml(line.note)}</p>` : ''}`;
+  const row = (line: SlipRow) => {
+    const text = line.left.trim() || line.right ? `<div class="row"><span>${escapeHtml(line.left)}</span>${line.right ? `<span>${escapeHtml(line.right)}</span>` : ''}</div>${line.note ? `<p class="note">${escapeHtml(line.note)}</p>` : ''}` : '';
+    const image = imageSrc(line.signatureImage);
+    const sign = image || line.signatureName ? `${image ? `<img class="sign" alt="Signature" src="${image}">` : ''}${line.signatureName ? `<p class="center">${escapeHtml(line.signatureName)}</p>` : ''}` : '';
+    return `${text}${sign}`;
+  };
   const logo = imageSrc(input.logoImage);
-  const signature = imageSrc(input.signatureImage);
+  const signatures = slipSignatures(input);
   return `<!doctype html><html><head><meta charset="utf-8"><style>
     body{margin:0;background:#fff;color:#000}
     article{width:72mm;margin:0 auto;padding:4mm 3mm 8mm;font-family:Arial,Helvetica,sans-serif;font-weight:700;color:#000;font-size:14px;line-height:1.35}
@@ -193,7 +224,7 @@ function slipHtml(input: SlipInput) {
     ${input.vat ? row(input.vat) : ''}
     <div class="row total"><span>Total</span><span>${escapeHtml(input.total)}</span></div>
     ${input.rows.map(row).join('')}
-    ${input.signatureLabel || signature ? `<div class="rule"></div><p class="center">${escapeHtml(input.signatureLabel ?? '')}</p>${signature ? `<img class="sign" alt="Signature" src="${signature}">` : ''}${input.signatureName ? `<p class="center">${escapeHtml(input.signatureName)}</p>` : ''}${input.signatureNote ? `<p class="center note">${escapeHtml(input.signatureNote)}</p>` : ''}` : ''}
+    ${signatures.length ? `<div class="rule"></div>${signatures.map((sign) => { const image = imageSrc(sign.image); return `${sign.label ? `<p class="center">${escapeHtml(sign.label)}</p>` : ''}${image ? `<img class="sign" alt="Signature" src="${image}">` : ''}${sign.name ? `<p class="center">${escapeHtml(sign.name)}</p>` : ''}${sign.note ? `<p class="center note">${escapeHtml(sign.note)}</p>` : ''}`; }).join('')}${input.signatureNote && !signatures.some((sign) => sign.note) ? `<p class="center note">${escapeHtml(input.signatureNote)}</p>` : ''}` : ''}${!signatures.length && input.signatureNote ? `<p class="center note">${escapeHtml(input.signatureNote)}</p>` : ''}
     <p class="center">${escapeHtml(input.footer)}</p>
   </article></body></html>`;
 }

@@ -618,6 +618,7 @@ export const OrderItemScalarFieldEnum = {
   modifierSelections: 'modifierSelections',
   specialNotes: 'specialNotes',
   subtotal: 'subtotal',
+  orderedAt: 'orderedAt',
   removedAt: 'removedAt',
   removalReason: 'removalReason'
 } as const

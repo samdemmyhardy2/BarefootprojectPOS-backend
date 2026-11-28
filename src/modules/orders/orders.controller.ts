@@ -304,6 +304,12 @@ export class OrdersController {
   readyKitchenTicket(@Param('ticketId', ParseUUIDPipe) ticketId: string) { return this.ordersService.updatePrepTicket(ticketId, PrepStation.KITCHEN, 'ready'); }
 
   @Public()
+  @Patch('kitchen/undo')
+  @ApiOperation({ summary: 'Put back the dish from the latest kitchen tap' })
+  @ApiConflictResponse({ description: 'No kitchen tap from today can be undone.' })
+  undoLastKitchenTap() { return this.ordersService.undoLastKitchenTap(); }
+
+  @Public()
   @Patch('kitchen/tickets/:ticketId/pickup')
   @ApiOperation({ summary: 'Pick up a kitchen ticket from the open kitchen display' })
   pickupKitchenTicket(@Param('ticketId', ParseUUIDPipe) ticketId: string, @GetUser('id') servedById: string | undefined, @Body() dto: ClientRequestDto) {

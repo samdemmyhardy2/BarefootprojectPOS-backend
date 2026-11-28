@@ -34,6 +34,15 @@ export class SlipRowDto {
   @ApiProperty() @IsString() @MaxLength(180) left!: string;
   @ApiPropertyOptional() @IsOptional() @IsString() @MaxLength(80) right?: string;
   @ApiPropertyOptional() @IsOptional() @IsString() @MaxLength(240) note?: string;
+  @ApiPropertyOptional() @IsOptional() @IsString() @MaxLength(80) signatureName?: string;
+  @ApiPropertyOptional({ description: 'PNG data URL printed directly under this order.' }) @IsOptional() @IsString() @MaxLength(500_000) signatureImage?: string;
+}
+
+export class SlipSignatureDto {
+  @ApiPropertyOptional() @IsOptional() @IsString() @MaxLength(80) label?: string;
+  @ApiPropertyOptional() @IsOptional() @IsString() @MaxLength(80) name?: string;
+  @ApiPropertyOptional() @IsOptional() @IsString() @MaxLength(240) note?: string;
+  @ApiPropertyOptional({ description: 'PNG data URL for this order signature.' }) @IsOptional() @IsString() @MaxLength(500_000) image?: string;
 }
 
 export class PrintSlipDto {
@@ -41,7 +50,7 @@ export class PrintSlipDto {
   @ApiProperty() @IsString() @MaxLength(80) restaurantName!: string;
   @ApiPropertyOptional() @IsOptional() @IsString() @MaxLength(120) location?: string;
   @ApiProperty() @IsString() @MaxLength(80) printedAt!: string;
-  @ApiProperty({ type: [SlipRowDto] }) @IsArray() @ArrayMaxSize(200) @ValidateNested({ each: true }) @Type(() => SlipRowDto) lines!: SlipRowDto[];
+  @ApiProperty({ type: [SlipRowDto] }) @IsArray() @ArrayMaxSize(400) @ValidateNested({ each: true }) @Type(() => SlipRowDto) lines!: SlipRowDto[];
   @ApiPropertyOptional({ type: SlipRowDto }) @IsOptional() @ValidateNested() @Type(() => SlipRowDto) vat?: SlipRowDto;
   @ApiProperty() @IsString() @MaxLength(40) total!: string;
   @ApiProperty({ type: [SlipRowDto] }) @IsArray() @ArrayMaxSize(40) @ValidateNested({ each: true }) @Type(() => SlipRowDto) rows!: SlipRowDto[];
@@ -49,6 +58,7 @@ export class PrintSlipDto {
   @ApiPropertyOptional() @IsOptional() @IsString() @MaxLength(80) signatureName?: string;
   @ApiPropertyOptional() @IsOptional() @IsString() @MaxLength(240) signatureNote?: string;
   @ApiPropertyOptional({ description: 'PNG data URL for the guest signature only.' }) @IsOptional() @IsString() @MaxLength(2_000_000) signatureImage?: string;
+  @ApiPropertyOptional({ type: [SlipSignatureDto] }) @IsOptional() @IsArray() @ArrayMaxSize(40) @ValidateNested({ each: true }) @Type(() => SlipSignatureDto) signatures?: SlipSignatureDto[];
   @ApiPropertyOptional({ description: 'PNG data URL for the logo only.' }) @IsOptional() @IsString() @MaxLength(2_000_000) logoImage?: string;
   @ApiProperty() @IsString() @MaxLength(160) footer!: string;
   @ApiPropertyOptional() @IsOptional() @IsUUID() printerId?: string;

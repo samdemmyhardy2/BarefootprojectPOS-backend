@@ -82,6 +82,7 @@ enum OrderPaymentMethod {
 enum RoomPaymentMethod {
   CASH
   CARD
+  PROMPTPAY
 }
 
 enum OrderPaymentStatus {
@@ -688,6 +689,7 @@ model OrderItem {
   modifierSelections Json     @default("[]")
   specialNotes      String?
   subtotal          Decimal  @db.Decimal(10, 2)
+  orderedAt         DateTime @default(now())
   removedAt         DateTime?
   removalReason     String?
 }

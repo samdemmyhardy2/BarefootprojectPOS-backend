@@ -80,6 +80,10 @@ export class RoomsController {
   @Post(':id/check-in') @Roles(Role.ADMIN, Role.EMPLOYEE) @ApiOperation({ summary: 'Check guests into a room' }) @ApiResponse({ status: 201, description: 'Guest stay created with occupants.' }) @ApiConflictResponse({ description: 'Room is already occupied.' })
   checkIn(@Param('id', ParseUUIDPipe) id: string, @Body() dto: CheckInRoomDto) { return this.rooms.checkIn(id, dto); }
 
+  @JobPermissions('ROOM_MANAGE')
+  @Post('stays/:stayId/check-in') @Roles(Role.ADMIN, Role.EMPLOYEE) @ApiOperation({ summary: 'Check in an existing calendar reservation' }) @ApiNotFoundResponse({ description: 'Reservation not found.' }) @ApiConflictResponse({ description: 'Reservation is cancelled, already checked in, has checked out, or its room is unavailable.' })
+  checkInStay(@Param('stayId', ParseUUIDPipe) stayId: string) { return this.rooms.checkInStay(stayId); }
+
   @Get('stays/:stayId/room-choices') @Roles(Role.ADMIN, Role.EMPLOYEE) @ApiOperation({ summary: 'Rooms that can take an unassigned reservation' }) @ApiNotFoundResponse({ description: 'Room stay not found.' })
   roomChoices(@Param('stayId', ParseUUIDPipe) stayId: string) { return this.rooms.roomChoices(stayId); }
 

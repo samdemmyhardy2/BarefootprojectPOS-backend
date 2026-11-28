@@ -19,36 +19,29 @@ import { CreateCommissionItemDto } from './dto/create-commission-item.dto';
 import { uploadPath } from '../../common/upload-path';
 import { moneyRound, totalWithVat } from '../../common/vat';
 import { syncRole } from '../sync/sync-tables';
+import { currentOccupantStayIds } from '../rooms/current-occupancy';
 
 const BANGKOK_OFFSET_MS = 7 * 60 * 60 * 1000;
 
-/** Midnight at the start of the hotel's calendar day. Checkout times are often early morning, so the clock time alone is not the departure. */
-function bangkokDayStart(now = new Date()) {
-  const shifted = new Date(now.getTime() + BANGKOK_OFFSET_MS);
-  return new Date(Date.UTC(shifted.getUTCFullYear(), shifted.getUTCMonth(), shifted.getUTCDate()) - BANGKOK_OFFSET_MS);
-}
-
-/** Last instant of the checkout calendar day. The order desk hides a room once this timestamp is in the past. */
+/** Last instant of the checkout calendar day. */
 function checkoutDayEnd(value: Date) {
   const shifted = new Date(value.getTime() + BANGKOK_OFFSET_MS);
   const nextMidnight = Date.UTC(shifted.getUTCFullYear(), shifted.getUTCMonth(), shifted.getUTCDate() + 1) - BANGKOK_OFFSET_MS;
   return new Date(nextMidnight - 1);
 }
 
-/** Guests checked in right now. Future reservations stay off the list. A guest stays selectable through the end of their expected checkout day. */
-export function inHouseToday(now = new Date()): Prisma.RoomStayWhereInput {
-  return {
-    cancelledAt: null,
-    checkedOutAt: null,
-    roomId: { not: null },
-    checkedInAt: { lte: now },
-    OR: [{ expectedCheckoutAt: null }, { expectedCheckoutAt: { gte: bangkokDayStart(now) } }],
-  };
-}
-
 function snapshotRecord(value: unknown) {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return {} as Record<string, unknown>;
   return value as Record<string, unknown>;
+}
+
+function kitchenPortionTickets(station: PrepStation, items: Prisma.InputJsonObject[]) {
+  const tickets: { station: PrepStation; items: Prisma.InputJsonValue }[] = [];
+  for (const item of items) {
+    const copies = Math.max(1, Math.min(99, Math.floor(Number(item.quantity) || 1)));
+    for (let copy = 0; copy < copies; copy += 1) tickets.push({ station, items: [{ ...item, quantity: 1 }] });
+  }
+  return tickets;
 }
 
 function takeOneKitchenDish(items: unknown) {
@@ -341,7 +334,7 @@ export class OrdersService implements OnModuleInit {
       const prepTickets: { station: PrepStation; items: Prisma.InputJsonValue }[] = [];
       for (const [station, items] of stationTicketItems) {
         if (station === PrepStation.NONE) continue;
-        if (station === PrepStation.KITCHEN) prepTickets.push(...items.map((item) => ({ station, items: [item] })));
+        if (station === PrepStation.KITCHEN) prepTickets.push(...kitchenPortionTickets(station, items));
         else prepTickets.push({ station, items });
       }
       const summary = dto.items.map((line) => `${line.quantity}× ${menuItems.find((item) => item.id === line.menuItemId)?.name ?? 'item'}`).join(', ');
@@ -553,7 +546,7 @@ export class OrdersService implements OnModuleInit {
 
   async activeRoomStays() {
     const stays = await this.prisma.roomStay.findMany({
-      where: inHouseToday(),
+      where: { id: { in: await currentOccupantStayIds(this.prisma) } },
       select: { id: true, primaryGuestName: true, cashOnly: true, guestNotes: true, expectedCheckoutAt: true, occupants: { select: { id: true, name: true } }, room: { select: { roomNumber: true } } },
       orderBy: { checkedInAt: 'desc' },
     });
@@ -861,6 +854,92 @@ export class OrdersService implements OnModuleInit {
 
   async pickupKitchenOrder(orderId: string, servedById: string | null, clientRequestId?: string) {
     return this.collectFromKitchen(orderId, servedById, clientRequestId);
+  }
+
+  async undoLastKitchenTap() {
+    const rows = await this.prisma.$queryRaw<{ id: string }[]>`
+      SELECT t.id
+      FROM "OrderPrepTicket" t
+      JOIN "Order" o ON o.id = t."orderId"
+      WHERE t.station = 'KITCHEN'
+        AND o.status NOT IN ('COMPLETED', 'CANCELLED')
+        AND (t."updatedAt" AT TIME ZONE 'UTC' AT TIME ZONE 'Asia/Bangkok')::date = (now() AT TIME ZONE 'Asia/Bangkok')::date
+      ORDER BY t."updatedAt" DESC
+    `;
+    for (const row of rows) {
+      const restored = await this.restoreOneKitchenPortion(row.id);
+      if (restored) return restored;
+    }
+    throw new ConflictException('Nothing to undo');
+  }
+
+  private async restoreOneKitchenPortion(ticketId: string) {
+    const ticket = await this.prisma.orderPrepTicket.findUnique({
+      where: { id: ticketId },
+      include: { order: { include: { items: true, prepTickets: { select: { id: true, items: true } } } } },
+    });
+    if (!ticket || ticket.station !== PrepStation.KITCHEN) return null;
+    if (ticket.order.status === OrderStatus.COMPLETED || ticket.order.status === OrderStatus.CANCELLED) return null;
+    const lines = Array.isArray(ticket.items) ? ticket.items.map((item) => ({ ...snapshotRecord(item) })) : [];
+    const activeItems = ticket.order.items.filter((item) => !item.removedAt);
+    const originalQuantity = (record: Record<string, unknown>) => {
+      const index = this.lineIndexOf(record);
+      const item = activeItems.find((entry) => this.lineIndexOf(entry.itemSnapshot) === index);
+      const ordered = item ? item.quantity : null;
+      const siblings = ticket.order.prepTickets.filter((entry) => Array.isArray(entry.items) && entry.items.some((line) => this.lineIndexOf(snapshotRecord(line)) === index));
+      return siblings.length > 1 ? 1 : ordered;
+    };
+    const frontier = lines.findIndex((line) => Number(line.quantity ?? 0) > 0);
+    const candidate = frontier === -1 ? lines.length - 1 : frontier;
+    if (candidate < 0) return null;
+    const current = Number(lines[candidate].quantity ?? 0);
+    const original = originalQuantity(lines[candidate]);
+    let target = candidate;
+    if (original == null ? frontier !== -1 || current > 0 : current >= original) {
+      const previous = candidate - 1;
+      if (previous < 0) return null;
+      const previousQuantity = Number(lines[previous].quantity ?? 0);
+      const previousOriginal = originalQuantity(lines[previous]);
+      if (previousOriginal == null ? previousQuantity > 0 : previousQuantity >= previousOriginal) return null;
+      target = previous;
+    }
+    const targetOriginal = originalQuantity(lines[target]);
+    const nextQuantity = Number(lines[target].quantity ?? 0) + 1;
+    const dish = typeof lines[target].menuItemName === 'string' && lines[target].menuItemName ? lines[target].menuItemName : 'dish';
+    lines[target] = { ...lines[target], quantity: nextQuantity };
+    const fullyBack = targetOriginal == null || nextQuantity >= targetOriginal;
+    const nextTicketStatus = fullyBack ? PrepTicketStatus.PENDING : PrepTicketStatus.PREPARING;
+    const shown = await this.prisma.$transaction(async (tx) => {
+      await tx.orderPrepTicket.update({
+        where: { id: ticket.id },
+        data: {
+          items: lines as Prisma.InputJsonValue,
+          status: nextTicketStatus,
+          ...(fullyBack ? { preparingAt: null, readyAt: null } : { readyAt: null }),
+        },
+      });
+      const tickets = await tx.orderPrepTicket.findMany({ where: { orderId: ticket.orderId }, select: { status: true } });
+      const open = tickets.some((entry) => entry.status !== PrepTicketStatus.READY);
+      const started = tickets.some((entry) => entry.status !== PrepTicketStatus.PENDING);
+      const order = ticket.order;
+      const data: Prisma.OrderUpdateInput = {};
+      if ((order.status === OrderStatus.SERVED || order.status === OrderStatus.READY) && open) {
+        data.status = started ? OrderStatus.PREPARING : OrderStatus.PENDING;
+        data.servedAt = null;
+        if (order.servedById) data.servedBy = { disconnect: true };
+        data.readyAt = null;
+        if (!started) data.preparingAt = null;
+      } else if (order.status === OrderStatus.PREPARING && tickets.every((entry) => entry.status === PrepTicketStatus.PENDING)) {
+        data.status = OrderStatus.PENDING;
+        data.preparingAt = null;
+        data.readyAt = null;
+      }
+      if (Object.keys(data).length) await tx.order.update({ where: { id: order.id }, data });
+      return tx.order.findUniqueOrThrow({ where: { id: order.id }, include: this.orderDetails() });
+    });
+    const presented = presentOrder(shown);
+    this.orderEvents.next({ type: 'updated', order: presented });
+    return { order: presented, dish };
   }
 
   private async collectFromKitchen(orderId: string, servedById: string | null, _clientRequestId?: string) {
