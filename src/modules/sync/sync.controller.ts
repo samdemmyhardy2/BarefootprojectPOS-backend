@@ -51,6 +51,29 @@ export class SyncReceiveController {
     return this.receive.ping();
   }
 
+  @Get('snapshot')
+  @ApiExcludeEndpoint()
+  snapshot(@Headers('authorization') auth?: string) {
+    this.authorize(auth);
+    return this.receive.snapshot();
+  }
+
+  @Post('pull')
+  @HttpCode(200)
+  @ApiExcludeEndpoint()
+  pull(@Headers('authorization') auth: string | undefined, @Body() body: { after?: string }) {
+    this.authorize(auth);
+    return this.receive.pull(String(body?.after ?? '0'));
+  }
+
+  @Post('ack')
+  @HttpCode(200)
+  @ApiExcludeEndpoint()
+  acknowledge(@Headers('authorization') auth: string | undefined, @Body() body: { through?: string }) {
+    this.authorize(auth);
+    return this.receive.acknowledge(String(body?.through ?? ''));
+  }
+
   @Post('full')
   @HttpCode(200)
   @ApiExcludeEndpoint()

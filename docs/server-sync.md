@@ -1,14 +1,15 @@
 # Syncing the restaurant laptop to the hosted server
 
-The restaurant runs on the laptop. The hosted server runs this same backend with its own PostgreSQL database, so administrators can look at the data from anywhere. Data only moves one way: laptop → server. The server is a view-only copy.
+The restaurant laptop and the hosted server each have their own PostgreSQL database. Changes move both ways. Neither side replaces the other: a newer row is kept, and a row that exists on only one side is copied to the other.
 
 ## How it works
 
 - **Every change is recorded.** The `server_sync` migration adds a `sync_capture` trigger to every table. Each insert, update, or delete writes the row into `SyncChange`, in the same transaction as the change itself. Tables added by later migrations get the trigger when the backend starts.
-- **Changes wait while offline.** Every 5 seconds the laptop checks for waiting changes. If there are any, it pings the server; when the server answers, the changes are sent in the order they happened and removed from `SyncChange`. While the server cannot be reached they stay in the laptop's database, also across restarts, and are sent when it answers again.
-- **The first sync is a full copy.** The first time (and whenever an admin asks for it with `POST /api/sync/full`), the laptop sends a snapshot of every table. The server deletes all of its application data and loads the snapshot in one transaction, so it matches the laptop exactly. Rows that existed only on the server are removed.
+- **Changes wait while offline.** Every 5 seconds the laptop pings the server. When the server answers, the laptop pulls changes made there and then sends its own waiting changes. While the server cannot be reached, laptop changes stay in `SyncChange`, also across restarts, and are sent when it answers again.
+- **The first sync fills in missing rows.** The laptop pulls a snapshot from the server and sends its own snapshot back. Rows are inserted where they are missing. Where both sides have the row, the newer `updatedAt` wins. Rows are not deleted on the other side.
+- **Later edits travel as changes.** Every few seconds the laptop pulls changes made on the server and writes them locally, then pushes changes made on the laptop. A change that is older than one already recorded on the other side is skipped.
 - **Versions must match.** Both databases must have the same migrations applied. If they differ, nothing is sent and the Sync card says which migration each side is at.
-- **The server is view-only.** With `SYNC_ROLE=server`, the backend rejects every create, edit, and delete request except sign-in, and it does not import reservation emails.
+- **The server accepts edits.** With `SYNC_ROLE=server`, staff can change data there. Those changes are stored and pulled by the laptop. The server does not import reservation emails; the laptop does, and the imported rows sync up.
 
 Uploaded files under `uploads/` (menu photos, logos, avatars) are not copied. Only database rows are.
 
@@ -36,9 +37,9 @@ Make sure the server's reverse proxy allows request bodies of at least 50 MB on 
 
 ## In the app
 
-Administrators see a **Server sync** card in the sidebar on the laptop: synced, changes waiting, offline, or a problem (hover for the details). Its button syncs now. On the server the card says it is a view-only copy.
+Administrators see a **Server sync** card in the sidebar on the laptop: synced, changes waiting, offline, or a problem (hover for the details). Its button syncs now. On the server the card says changes are sent to the restaurant laptop.
 
 ## Endpoints
 
 - Laptop, admin sign-in: `GET /api/sync/status`, `POST /api/sync/run` (sync now), `POST /api/sync/full` (send a full copy).
-- Server, `Authorization: Bearer <SYNC_TOKEN>`: `GET /api/sync/receive/ping`, `POST /api/sync/receive/changes`, `POST /api/sync/receive/full`.
+- Server, `Authorization: Bearer <SYNC_TOKEN>`: `GET /api/sync/receive/ping`, `GET /api/sync/receive/snapshot`, `POST /api/sync/receive/pull`, `POST /api/sync/receive/ack`, `POST /api/sync/receive/changes`, `POST /api/sync/receive/full`.

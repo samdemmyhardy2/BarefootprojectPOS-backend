@@ -1,19 +1,23 @@
 import { ConflictException, HttpException, Injectable, Logger, OnModuleDestroy, OnModuleInit, ServiceUnavailableException } from '@nestjs/common';
 import { gzipSync } from 'node:zlib';
 import { PrismaService } from '../../utils/prisma/prisma.service';
+import { applyRemoteChange, dropAdoptedChangesSql, mergeSnapshotSql } from './sync-sql';
 import { quote, schemaVersion, syncRole, syncTables } from './sync-tables';
 
 const TICK_MS = 5_000;
 const IDLE_PING_MS = 60_000;
 const BATCH = 500;
 const FULL_KEY = 'fullSyncedAt';
+const MERGED_KEY = 'twoWayMergedAt';
+const CURSOR_KEY = 'serverChangeCursor';
 
-type Change = { id: string; table: string; op: 'U' | 'D'; row: Record<string, unknown> };
+type Change = { id: string; table: string; op: 'U' | 'D'; row: Record<string, unknown>; createdAt: string };
+type RemoteChange = Change;
+type Snapshot = { cursor: string; tables: { name: string; rows: Record<string, unknown>[] }[] };
 
 /**
- * Runs on the restaurant laptop. Every database change is stored in SyncChange by a trigger. While the server is
- * unreachable the changes wait there; every few seconds the laptop pings the server and, when it answers, pushes them in
- * order. The first sync sends a full copy, which makes the server match the laptop exactly.
+ * Runs on the restaurant laptop. Changes made here are pushed to the hosted server. Changes made on the server are
+ * pulled and written here. A newer row is kept; a full copy no longer wipes the other side.
  */
 @Injectable()
 export class SyncPushService implements OnModuleInit, OnModuleDestroy {
@@ -23,19 +27,25 @@ export class SyncPushService implements OnModuleInit, OnModuleDestroy {
   private online: boolean | null = null;
   private lastPingAt: Date | null = null;
   private lastPushAt: Date | null = null;
+  private lastPullAt: Date | null = null;
   private lastError: string | null = null;
+  private twoWay: boolean | null = null;
+  private twoWayRetryAt = 0;
 
   constructor(private readonly prisma: PrismaService) {}
 
   async onModuleInit() {
-    // Covers tables added by migrations after the sync migration, on the laptop and the server alike.
     await this.prisma.$executeRawUnsafe('SELECT sync_install_triggers()').catch((error: unknown) => this.logger.warn(`Could not install sync triggers: ${error instanceof Error ? error.message : String(error)}`));
-    if (syncRole() !== 'client') {
-      // Nothing reads the change log here, so keep it from growing.
+    const role = syncRole();
+    if (role === 'off') {
       await this.prisma.syncChange.deleteMany().catch(() => undefined);
       return;
     }
-    this.logger.log(`Server sync is on: pushing changes to ${this.serverUrl()}.`);
+    if (role === 'server') {
+      this.logger.log('Server sync is on: changes made here are sent to the restaurant laptop.');
+      return;
+    }
+    this.logger.log(`Server sync is on: exchanging changes with ${this.serverUrl()}.`);
     this.timer = setInterval(() => void this.tick(), TICK_MS);
   }
 
@@ -69,8 +79,12 @@ export class SyncPushService implements OnModuleInit, OnModuleDestroy {
     return this.prisma.syncChange.count();
   }
 
-  private async fullSyncedAt() {
-    return (await this.prisma.syncState.findUnique({ where: { key: FULL_KEY } }))?.value ?? null;
+  private async state(key: string) {
+    return (await this.prisma.syncState.findUnique({ where: { key } }))?.value ?? null;
+  }
+
+  private async saveState(key: string, value: string) {
+    await this.prisma.syncState.upsert({ where: { key }, create: { key, value }, update: { value } });
   }
 
   async status() {
@@ -84,9 +98,10 @@ export class SyncPushService implements OnModuleInit, OnModuleDestroy {
       online: this.online,
       syncing: this.running !== null,
       pending: await this.pending(),
-      fullSyncedAt: await this.fullSyncedAt(),
+      fullSyncedAt: await this.state(FULL_KEY),
       lastPingAt: this.lastPingAt,
       lastPushAt: this.lastPushAt,
+      lastPullAt: this.lastPullAt,
       lastError: this.lastError,
     };
   }
@@ -94,7 +109,7 @@ export class SyncPushService implements OnModuleInit, OnModuleDestroy {
   private async tick() {
     if (this.running) return;
     try {
-      const idle = (await this.pending()) === 0 && (await this.fullSyncedAt()) !== null;
+      const idle = (await this.pending()) === 0 && (await this.state(MERGED_KEY)) !== null;
       if (idle && this.lastPingAt && Date.now() - this.lastPingAt.getTime() < IDLE_PING_MS) return;
       await this.sync(false, idle);
     } catch {
@@ -102,7 +117,7 @@ export class SyncPushService implements OnModuleInit, OnModuleDestroy {
     }
   }
 
-  /** Pings the server, then sends a full copy when needed and any waiting changes. */
+  /** Pings the server, pulls its changes, then sends changes made on this laptop. */
   sync(full: boolean, pingOnly = false) {
     this.running ??= this.run(full, pingOnly).finally(() => { this.running = null; });
     return this.running.then(() => this.status());
@@ -120,14 +135,15 @@ export class SyncPushService implements OnModuleInit, OnModuleDestroy {
       const version = await schemaVersion(this.prisma);
       if (server.schema !== version) throw new ConflictException(`The server database is at migration ${server.schema || 'none'} but this laptop is at ${version || 'none'}. Run the same migrations on the server.`);
       if (pingOnly) { this.lastError = null; return; }
-      if (full || !(await this.fullSyncedAt())) await this.pushFull(version);
+      if (full || !(await this.state(MERGED_KEY))) await this.reconcile(version);
+      await this.pullRemote();
       try {
         await this.pushChanges(version);
       } catch (error) {
         if (!(error instanceof ServerError && error.outOfSync)) throw error;
-        // Something changed the server's copy; replace it so the waiting changes apply cleanly again.
-        this.logger.warn(`${error.message} Sending a full copy.`);
-        await this.pushFull(version);
+        this.logger.warn(`${error.message} Pulling the server copy instead of replacing it.`);
+        await this.pullRemote();
+        await this.reconcile(version);
         await this.pushChanges(version);
       }
       this.lastError = null;
@@ -136,12 +152,95 @@ export class SyncPushService implements OnModuleInit, OnModuleDestroy {
       this.lastError = error instanceof Error ? error.message : 'Sync failed';
       if (this.online === false) this.lastError = `The server cannot be reached. Changes are kept on this laptop and sent when it answers. (${this.lastError})`;
       if (error instanceof HttpException) throw error;
-      // The Sync button shows this message, so it must say what happened rather than a generic server error.
       throw new ServiceUnavailableException(this.lastError);
     }
   }
 
-  /** Snapshot of every table taken in one consistent read; the changes it already contains are then cleared. */
+  /** Writes the server's current rows onto this laptop, then fills the server with rows that exist only here. */
+  private async reconcile(version: string) {
+    if (this.twoWay === false && Date.now() < this.twoWayRetryAt) return;
+    let remote: Snapshot;
+    try {
+      remote = await this.request<Snapshot>('snapshot', {}, 300_000);
+    } catch (error) {
+      if (error instanceof ServerError && error.status === 404) {
+        this.twoWay = false;
+        this.twoWayRetryAt = Date.now() + 60_000;
+        this.logger.warn('The hosted server does not exchange changes yet. Update it before server edits can reach this laptop.');
+        if (!(await this.state(FULL_KEY))) await this.pushFull(version);
+        return;
+      }
+      throw error;
+    }
+    this.twoWay = true;
+    await this.prisma.$transaction(async (tx) => {
+      await tx.$executeRawUnsafe(`SET LOCAL sync.disabled = 'on'`);
+      const incoming = new Map(remote.tables.map((table) => [table.name, table.rows]));
+      for (const table of await syncTables(tx)) {
+        const rows = incoming.get(table.name) ?? [];
+        for (let at = 0; at < rows.length; at += BATCH) {
+          const slice = rows.slice(at, at + BATCH);
+          if (!slice.length || !table.primaryKey.length) continue;
+          await tx.$executeRawUnsafe(mergeSnapshotSql(table), JSON.stringify(slice));
+          if (table.columns.includes('updatedAt')) await tx.$executeRawUnsafe(dropAdoptedChangesSql(table), JSON.stringify(slice));
+        }
+      }
+    }, { timeout: 300_000, maxWait: 30_000 });
+    await this.pushMerge(version);
+    if (/^\d+$/.test(remote.cursor)) {
+      await this.send('ack', { through: remote.cursor }, 60_000);
+      await this.saveState(CURSOR_KEY, remote.cursor);
+    }
+    const now = new Date().toISOString();
+    await this.saveState(MERGED_KEY, now);
+    await this.saveState(FULL_KEY, now);
+    this.lastPullAt = new Date();
+    this.logger.log('Merged the server copy into this laptop. Newer rows were kept on each side.');
+  }
+
+  /** Pulls changes made on the server and writes them here. */
+  private async pullRemote() {
+    if (this.twoWay === false && Date.now() < this.twoWayRetryAt) return;
+    try {
+      for (;;) {
+        const after = (await this.state(CURSOR_KEY)) ?? '0';
+        const page = await this.send<{ changes: RemoteChange[] }>('pull', { after }, 120_000);
+        if (!page.changes.length) return;
+        await this.prisma.$transaction(async (tx) => {
+          await tx.$executeRawUnsafe(`SET LOCAL sync.disabled = 'on'`);
+          const known = new Map((await syncTables(tx)).map((table) => [table.name, table]));
+          for (const change of page.changes) {
+            const table = known.get(change.table);
+            if (table && (change.op === 'U' || change.op === 'D')) await applyRemoteChange(tx, table, change);
+          }
+        }, { timeout: 120_000 });
+        const cursor = page.changes[page.changes.length - 1]?.id ?? after;
+        if (/^\d+$/.test(cursor)) {
+          await this.send('ack', { through: cursor }, 60_000);
+          await this.saveState(CURSOR_KEY, cursor);
+        }
+        this.lastPullAt = new Date();
+        this.twoWay = true;
+      }
+    } catch (error) {
+      if (error instanceof ServerError && error.status === 404) {
+        this.twoWay = false;
+        this.twoWayRetryAt = Date.now() + 60_000;
+        this.logger.warn('The hosted server does not send its changes yet. Update it so edits made there also change this laptop.');
+        return;
+      }
+      throw error;
+    }
+  }
+
+  /** Sends rows that the server is missing, or that are newer here. Does not delete server-only rows. */
+  private async pushMerge(version: string) {
+    const snapshot = await this.snapshotTables();
+    await this.send('full', { schema: version, tables: snapshot.tables }, 300_000);
+    this.lastPushAt = new Date();
+  }
+
+  /** First copy, used only when the hosted server has not been updated to two-way sync. */
   private async pushFull(version: string) {
     const snapshot = await this.prisma.$transaction(async (tx) => {
       const ids = (await tx.$queryRawUnsafe<{ id: string }[]>(`SELECT id::text AS id FROM "SyncChange"`)).map((row) => row.id);
@@ -154,15 +253,25 @@ export class SyncPushService implements OnModuleInit, OnModuleDestroy {
     }, { isolationLevel: 'RepeatableRead', timeout: 120_000 });
     const result = await this.send<{ rows: number }>('full', { schema: version, tables: snapshot.tables }, 300_000);
     for (let at = 0; at < snapshot.ids.length; at += 5_000) await this.prisma.$executeRawUnsafe(`DELETE FROM "SyncChange" WHERE id = ANY($1::bigint[])`, snapshot.ids.slice(at, at + 5_000));
-    const now = new Date().toISOString();
-    await this.prisma.syncState.upsert({ where: { key: FULL_KEY }, create: { key: FULL_KEY, value: now }, update: { value: now } });
+    await this.saveState(FULL_KEY, new Date().toISOString());
     this.lastPushAt = new Date();
     this.logger.log(`Sent a full copy to the server: ${result.rows} rows.`);
   }
 
+  private async snapshotTables() {
+    return this.prisma.$transaction(async (tx) => {
+      const tables: { name: string; rows: Record<string, unknown>[] }[] = [];
+      for (const table of await syncTables(tx)) {
+        const [result] = await tx.$queryRawUnsafe<{ rows: Record<string, unknown>[] }[]>(`SELECT coalesce(jsonb_agg(to_jsonb(t)), '[]'::jsonb) AS rows FROM ${quote(table.name)} t`);
+        tables.push({ name: table.name, rows: result.rows });
+      }
+      return { tables };
+    }, { isolationLevel: 'RepeatableRead', timeout: 120_000 });
+  }
+
   private async pushChanges(version: string) {
     for (;;) {
-      const changes = await this.prisma.$queryRawUnsafe<Change[]>(`SELECT id::text AS id, "table", op, "row" FROM "SyncChange" ORDER BY id LIMIT ${BATCH}`);
+      const changes = await this.prisma.$queryRawUnsafe<Change[]>(`SELECT id::text AS id, "table", op, "row", to_char("createdAt", 'YYYY-MM-DD HH24:MI:SS.MS') AS "createdAt" FROM "SyncChange" ORDER BY id LIMIT ${BATCH}`);
       if (!changes.length) return;
       const result = await this.send<{ applied: string[] }>('changes', { schema: version, changes }, 120_000);
       await this.prisma.$executeRawUnsafe(`DELETE FROM "SyncChange" WHERE id = ANY($1::bigint[])`, result.applied);
