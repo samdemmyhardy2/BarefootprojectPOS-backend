@@ -1,7 +1,7 @@
 import { ConflictException, HttpException, Injectable, Logger, OnModuleDestroy, OnModuleInit, ServiceUnavailableException } from '@nestjs/common';
 import { gzipSync } from 'node:zlib';
 import { PrismaService } from '../../utils/prisma/prisma.service';
-import { applyRemoteChange, dropAdoptedChangesSql, mergeSnapshotSql } from './sync-sql';
+import { applyRemoteChange, dropAdoptedChangesSql, mergeSnapshotSql, newOrderNumberState, prepareOrderSnapshot } from './sync-sql';
 import { quote, schemaVersion, syncRole, syncTables } from './sync-tables';
 
 const TICK_MS = 5_000;
@@ -111,7 +111,7 @@ export class SyncPushService implements OnModuleInit, OnModuleDestroy {
     try {
       const idle = (await this.pending()) === 0 && (await this.state(MERGED_KEY)) !== null;
       if (idle && this.lastPingAt && Date.now() - this.lastPingAt.getTime() < IDLE_PING_MS) return;
-      await this.sync(false, idle);
+      await this.sync(false);
     } catch {
       // The error is kept in lastError and shown in the app.
     }
@@ -176,11 +176,13 @@ export class SyncPushService implements OnModuleInit, OnModuleDestroy {
     await this.prisma.$transaction(async (tx) => {
       await tx.$executeRawUnsafe(`SET LOCAL sync.disabled = 'on'`);
       const incoming = new Map(remote.tables.map((table) => [table.name, table.rows]));
+      const orderNumbers = newOrderNumberState();
       for (const table of await syncTables(tx)) {
         const rows = incoming.get(table.name) ?? [];
         for (let at = 0; at < rows.length; at += BATCH) {
           const slice = rows.slice(at, at + BATCH);
           if (!slice.length || !table.primaryKey.length) continue;
+          if (table.name === 'Order') await prepareOrderSnapshot(tx, slice, orderNumbers, true);
           await tx.$executeRawUnsafe(mergeSnapshotSql(table), JSON.stringify(slice));
           if (table.columns.includes('updatedAt')) await tx.$executeRawUnsafe(dropAdoptedChangesSql(table), JSON.stringify(slice));
         }
@@ -209,9 +211,10 @@ export class SyncPushService implements OnModuleInit, OnModuleDestroy {
         await this.prisma.$transaction(async (tx) => {
           await tx.$executeRawUnsafe(`SET LOCAL sync.disabled = 'on'`);
           const known = new Map((await syncTables(tx)).map((table) => [table.name, table]));
+          const orderNumbers = newOrderNumberState();
           for (const change of page.changes) {
             const table = known.get(change.table);
-            if (table && (change.op === 'U' || change.op === 'D')) await applyRemoteChange(tx, table, change);
+            if (table && (change.op === 'U' || change.op === 'D')) await applyRemoteChange(tx, table, change, orderNumbers, true);
           }
         }, { timeout: 120_000 });
         const cursor = page.changes[page.changes.length - 1]?.id ?? after;
@@ -273,7 +276,17 @@ export class SyncPushService implements OnModuleInit, OnModuleDestroy {
     for (;;) {
       const changes = await this.prisma.$queryRawUnsafe<Change[]>(`SELECT id::text AS id, "table", op, "row", to_char("createdAt", 'YYYY-MM-DD HH24:MI:SS.MS') AS "createdAt" FROM "SyncChange" ORDER BY id LIMIT ${BATCH}`);
       if (!changes.length) return;
-      const result = await this.send<{ applied: string[] }>('changes', { schema: version, changes }, 120_000);
+      const result = await this.send<{ applied: string[]; renumbered?: { id: string; number: number }[] }>('changes', { schema: version, changes }, 120_000);
+      if (result.renumbered?.length) {
+        await this.prisma.$transaction(async (tx) => {
+          await tx.$executeRawUnsafe(`SET LOCAL sync.disabled = 'on'`);
+          for (const item of result.renumbered ?? []) {
+            await tx.$executeRawUnsafe(`UPDATE "Order" SET number = $1::int, "updatedAt" = CURRENT_TIMESTAMP WHERE id = $2 AND number IS DISTINCT FROM $1::int`, item.number, item.id);
+            await tx.$executeRawUnsafe(`UPDATE "SyncChange" SET "row" = jsonb_set("row", '{number}', to_jsonb($1::int), false) WHERE "table" = 'Order' AND "row"->>'id' = $2`, item.number, item.id);
+          }
+        });
+        this.logger.log(`The server kept both orders and moved the repeated bill numbers to ${result.renumbered.map((item) => item.number).join(', ')}.`);
+      }
       await this.prisma.$executeRawUnsafe(`DELETE FROM "SyncChange" WHERE id = ANY($1::bigint[])`, result.applied);
       this.lastPushAt = new Date();
     }

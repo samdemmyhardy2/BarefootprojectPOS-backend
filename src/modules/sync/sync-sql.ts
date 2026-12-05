@@ -67,13 +67,81 @@ export function primaryKeyValues(table: TableInfo, row: Record<string, unknown>)
   return table.primaryKey.map((column) => row[column] == null ? '' : String(row[column]));
 }
 
+export type OrderRenumber = { id: string; number: number };
+export type OrderNumberState = { next: number; used: Map<number, string> };
+
+export const newOrderNumberState = (): OrderNumberState => ({ next: 0, used: new Map() });
+
+async function takeOrderNumber(tx: Sql, state: OrderNumberState) {
+  if (state.next <= 0) {
+    const rows = await tx.$queryRawUnsafe<{ n: number }[]>(`SELECT coalesce(max(number), 0)::int AS n FROM "Order"`);
+    state.next = (rows[0]?.n ?? 0) + 1;
+  }
+  while (state.used.has(state.next)) state.next += 1;
+  const assigned = state.next;
+  state.next += 1;
+  state.used.set(assigned, "");
+  return assigned;
+}
+
+/**
+ * Two orders can share a number when each laptop minted its own. Both orders are kept.
+ * The order that already has the number keeps it, and the other one gets the next free number.
+ * When `preferIncoming` is set, the incoming order keeps the number and the local one moves.
+ */
+export async function resolveOrderNumber(tx: Sql, row: Record<string, unknown>, state: OrderNumberState, preferIncoming: boolean): Promise<OrderRenumber | null> {
+  const id = row.id == null ? '' : String(row.id);
+  const number = typeof row.number === 'number' ? row.number : Number(row.number);
+  if (!id || !Number.isInteger(number)) return null;
+  const holders = await tx.$queryRawUnsafe<{ id: string }[]>(`SELECT id AS id FROM "Order" WHERE number = $1::int AND id <> $2`, number, id);
+  const claimedBy = state.used.get(number);
+  if (!holders.length && (!claimedBy || claimedBy === id)) {
+    state.used.set(number, id);
+    return null;
+  }
+  if (preferIncoming && holders.length) {
+    const assigned = await takeOrderNumber(tx, state);
+    await tx.$executeRawUnsafe(`SET LOCAL sync.disabled = 'off'`);
+    await tx.$executeRawUnsafe(`UPDATE "Order" SET number = $1::int, "updatedAt" = CURRENT_TIMESTAMP WHERE id = $2`, assigned, holders[0].id);
+    await tx.$executeRawUnsafe(`SET LOCAL sync.disabled = 'on'`);
+    state.used.set(number, id);
+    return { id: holders[0].id, number: assigned };
+  }
+  const assigned = await takeOrderNumber(tx, state);
+  row.number = assigned;
+  return { id, number: assigned };
+}
+
+/** Fix order numbers in a snapshot chunk before the rows are inserted together. */
+export async function prepareOrderSnapshot(tx: Sql, rows: Record<string, unknown>[], state: OrderNumberState, preferIncoming: boolean) {
+  const renumbered: OrderRenumber[] = [];
+  for (const row of rows) {
+    const renumber = await resolveOrderNumber(tx, row, state, preferIncoming);
+    if (!renumber) continue;
+    renumbered.push(renumber);
+    if (!preferIncoming && renumber.id === String(row.id)) {
+      const newer = await tx.$queryRawUnsafe<{ id: string }[]>(`SELECT id AS id FROM "Order" WHERE id = $1 AND "updatedAt" IS NOT NULL AND "updatedAt" > $2::timestamp`, row.id, row.updatedAt ?? '1970-01-01');
+      if (!newer.length) await tx.$executeRawUnsafe(`INSERT INTO "SyncChange" ("table", op, "row") VALUES ('Order', 'U', $1::jsonb)`, JSON.stringify(row));
+    }
+  }
+  return renumbered;
+}
+
 /** Apply one remote change unless this database already has a newer change for the same row. */
-export async function applyRemoteChange(tx: Sql, table: TableInfo, change: RemoteChange) {
-  if (!table.primaryKey.length) return;
+export async function applyRemoteChange(tx: Sql, table: TableInfo, change: RemoteChange, state = newOrderNumberState(), preferIncoming = false) {
+  if (!table.primaryKey.length) return null;
   if (change.createdAt) {
     const newer = await tx.$queryRawUnsafe<{ id: string }[]>(newerLocalChangeSql(table), table.name, change.createdAt, ...primaryKeyValues(table, change.row));
-    if (newer.length) return;
+    if (newer.length) return null;
   }
-  await tx.$executeRawUnsafe(change.op === 'D' ? deleteSql(table) : upsertSql(table), JSON.stringify(change.row));
+  let renumber: OrderRenumber | null = null;
+  if (table.name === 'Order' && change.op !== 'D') renumber = await resolveOrderNumber(tx, change.row, state, preferIncoming);
+  const written = await tx.$executeRawUnsafe(change.op === 'D' ? deleteSql(table) : upsertSql(table), JSON.stringify(change.row));
   if (change.createdAt) await tx.$executeRawUnsafe(dropOlderLocalChangesSql(table), table.name, change.createdAt, ...primaryKeyValues(table, change.row));
+  const wrote = Number(written ?? 1);
+  if (!wrote) return preferIncoming ? renumber : null;
+  if (!preferIncoming && renumber && renumber.id === String(change.row.id)) {
+    await tx.$executeRawUnsafe(`INSERT INTO "SyncChange" ("table", op, "row") VALUES ('Order', 'U', $1::jsonb)`, JSON.stringify(change.row));
+  }
+  return renumber;
 }

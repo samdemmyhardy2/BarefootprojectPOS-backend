@@ -1,7 +1,7 @@
 import { BadRequestException, ConflictException, Injectable, InternalServerErrorException, Logger } from '@nestjs/common';
 import { PrismaService } from '../../utils/prisma/prisma.service';
 import { quote, schemaVersion, syncTables, type TableInfo } from './sync-tables';
-import { applyRemoteChange, databaseMessage, mergeSnapshotSql, type RemoteChange } from './sync-sql';
+import { applyRemoteChange, databaseMessage, mergeSnapshotSql, newOrderNumberState, prepareOrderSnapshot, type RemoteChange } from './sync-sql';
 
 export type PushedChange = RemoteChange & { id: string };
 const CHUNK = 500;
@@ -70,11 +70,13 @@ export class SyncReceiveService {
     let count = 0;
     await this.prisma.$transaction(async (tx) => {
       await tx.$executeRawUnsafe(`SET LOCAL sync.disabled = 'on'`);
+      const orderNumbers = newOrderNumberState();
       for (const table of tables) {
         const info = known.get(table.name)!;
         for (let at = 0; at < table.rows.length; at += CHUNK) {
           const rows = table.rows.slice(at, at + CHUNK);
           if (!rows.length) continue;
+          if (info.name === 'Order') await prepareOrderSnapshot(tx, rows, orderNumbers, false);
           await tx.$executeRawUnsafe(mergeSnapshotSql(info), JSON.stringify(rows));
           count += rows.length;
         }
@@ -90,10 +92,15 @@ export class SyncReceiveService {
     await this.checkVersion(version);
     const known = await this.known();
     for (const change of changes) if (!known.has(change.table) || (change.op !== 'U' && change.op !== 'D')) throw new BadRequestException(`Unknown change for table ${change.table}`);
+    const renumbered: { id: string; number: number }[] = [];
     try {
       await this.prisma.$transaction(async (tx) => {
         await tx.$executeRawUnsafe(`SET LOCAL sync.disabled = 'on'`);
-        for (const change of changes) await applyRemoteChange(tx, known.get(change.table)!, change);
+        const orderNumbers = newOrderNumberState();
+        for (const change of changes) {
+          const renumber = await applyRemoteChange(tx, known.get(change.table)!, change, orderNumbers, false);
+          if (renumber) renumbered.push(renumber);
+        }
       }, { timeout: 120_000, maxWait: 30_000 });
     } catch (error) {
       const message = databaseMessage(error);
@@ -102,6 +109,7 @@ export class SyncReceiveService {
       throw new InternalServerErrorException(message);
     }
     this.lastReceivedAt = new Date();
-    return { ok: true, applied: changes.map((change) => change.id) };
+    if (renumbered.length) this.logger.log(`Kept both orders where the bill number was already used. Renumbered ${renumbered.map((item) => item.number).join(', ')}.`);
+    return { ok: true, applied: changes.map((change) => change.id), renumbered };
   }
 }
