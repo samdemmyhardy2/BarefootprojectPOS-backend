@@ -1,7 +1,7 @@
 import { BadRequestException, ConflictException, Injectable, InternalServerErrorException, Logger } from '@nestjs/common';
 import { PrismaService } from '../../utils/prisma/prisma.service';
 import { quote, schemaVersion, syncTables, type TableInfo } from './sync-tables';
-import { applyRemoteChange, databaseMessage, mergeSnapshotSql, newOrderNumberState, prepareOrderSnapshot, type RemoteChange } from './sync-sql';
+import { applyRemoteChange, databaseMessage, dropBlockedOrderChildren, mergeSnapshotSql, newOrderNumberState, prepareOrderSnapshot, type RemoteChange } from './sync-sql';
 
 export type PushedChange = RemoteChange & { id: string };
 const CHUNK = 500;
@@ -71,16 +71,20 @@ export class SyncReceiveService {
     await this.prisma.$transaction(async (tx) => {
       await tx.$executeRawUnsafe(`SET LOCAL sync.disabled = 'on'`);
       const orderNumbers = newOrderNumberState();
+      const blockedOrders = new Set<string>();
       for (const table of tables) {
         const info = known.get(table.name)!;
         for (let at = 0; at < table.rows.length; at += CHUNK) {
           const rows = table.rows.slice(at, at + CHUNK);
           if (!rows.length) continue;
-          if (info.name === 'Order') await prepareOrderSnapshot(tx, rows, orderNumbers, false);
-          await tx.$executeRawUnsafe(mergeSnapshotSql(info), JSON.stringify(rows));
-          count += rows.length;
+          if (info.name === 'Order') await prepareOrderSnapshot(tx, rows, orderNumbers, false, blockedOrders);
+          const payload = dropBlockedOrderChildren(info, rows, blockedOrders);
+          if (!payload.length) continue;
+          await tx.$executeRawUnsafe(mergeSnapshotSql(info), JSON.stringify(payload));
+          count += payload.length;
         }
       }
+      if (blockedOrders.size) this.logger.log(`Blocked ${blockedOrders.size} old orders. An existing order id was updated, and an older order was not created again.`);
     }, { timeout: 300_000, maxWait: 30_000 });
     this.lastReceivedAt = new Date();
     this.logger.log(`Merged ${count} rows from the laptop. Server-only rows were kept.`);
@@ -97,10 +101,12 @@ export class SyncReceiveService {
       await this.prisma.$transaction(async (tx) => {
         await tx.$executeRawUnsafe(`SET LOCAL sync.disabled = 'on'`);
         const orderNumbers = newOrderNumberState();
+        const blockedOrders = new Set<string>();
         for (const change of changes) {
-          const renumber = await applyRemoteChange(tx, known.get(change.table)!, change, orderNumbers, false);
+          const renumber = await applyRemoteChange(tx, known.get(change.table)!, change, orderNumbers, false, blockedOrders);
           if (renumber) renumbered.push(renumber);
         }
+        if (blockedOrders.size) this.logger.log(`Blocked ${blockedOrders.size} old orders. An existing order id was updated, and an older order was not created again.`);
       }, { timeout: 120_000, maxWait: 30_000 });
     } catch (error) {
       const message = databaseMessage(error);

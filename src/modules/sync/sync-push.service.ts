@@ -1,7 +1,7 @@
 import { ConflictException, HttpException, Injectable, Logger, OnModuleDestroy, OnModuleInit, ServiceUnavailableException } from '@nestjs/common';
 import { gzipSync } from 'node:zlib';
 import { PrismaService } from '../../utils/prisma/prisma.service';
-import { applyRemoteChange, dropAdoptedChangesSql, mergeSnapshotSql, newOrderNumberState, prepareOrderSnapshot } from './sync-sql';
+import { applyRemoteChange, dropAdoptedChangesSql, dropBlockedOrderChildren, mergeSnapshotSql, newOrderNumberState, prepareOrderSnapshot } from './sync-sql';
 import { quote, schemaVersion, syncRole, syncTables } from './sync-tables';
 
 const TICK_MS = 5_000;
@@ -177,16 +177,20 @@ export class SyncPushService implements OnModuleInit, OnModuleDestroy {
       await tx.$executeRawUnsafe(`SET LOCAL sync.disabled = 'on'`);
       const incoming = new Map(remote.tables.map((table) => [table.name, table.rows]));
       const orderNumbers = newOrderNumberState();
+      const blockedOrders = new Set<string>();
       for (const table of await syncTables(tx)) {
         const rows = incoming.get(table.name) ?? [];
         for (let at = 0; at < rows.length; at += BATCH) {
           const slice = rows.slice(at, at + BATCH);
           if (!slice.length || !table.primaryKey.length) continue;
-          if (table.name === 'Order') await prepareOrderSnapshot(tx, slice, orderNumbers, true);
-          await tx.$executeRawUnsafe(mergeSnapshotSql(table), JSON.stringify(slice));
-          if (table.columns.includes('updatedAt')) await tx.$executeRawUnsafe(dropAdoptedChangesSql(table), JSON.stringify(slice));
+          if (table.name === 'Order') await prepareOrderSnapshot(tx, slice, orderNumbers, true, blockedOrders);
+          const payload = dropBlockedOrderChildren(table, slice, blockedOrders);
+          if (!payload.length) continue;
+          await tx.$executeRawUnsafe(mergeSnapshotSql(table), JSON.stringify(payload));
+          if (table.columns.includes('updatedAt')) await tx.$executeRawUnsafe(dropAdoptedChangesSql(table), JSON.stringify(payload));
         }
       }
+      if (blockedOrders.size) this.logger.log(`Left out ${blockedOrders.size} old orders. An existing order id was updated, and an older order was not created again.`);
     }, { timeout: 300_000, maxWait: 30_000 });
     await this.pushMerge(version);
     if (/^\d+$/.test(remote.cursor)) {
@@ -212,10 +216,12 @@ export class SyncPushService implements OnModuleInit, OnModuleDestroy {
           await tx.$executeRawUnsafe(`SET LOCAL sync.disabled = 'on'`);
           const known = new Map((await syncTables(tx)).map((table) => [table.name, table]));
           const orderNumbers = newOrderNumberState();
+          const blockedOrders = new Set<string>();
           for (const change of page.changes) {
             const table = known.get(change.table);
-            if (table && (change.op === 'U' || change.op === 'D')) await applyRemoteChange(tx, table, change, orderNumbers, true);
+            if (table && (change.op === 'U' || change.op === 'D')) await applyRemoteChange(tx, table, change, orderNumbers, true, blockedOrders);
           }
+          if (blockedOrders.size) this.logger.log(`Left out ${blockedOrders.size} old orders. An existing order id was updated, and an older order was not created again.`);
         }, { timeout: 120_000 });
         const cursor = page.changes[page.changes.length - 1]?.id ?? after;
         if (/^\d+$/.test(cursor)) {
